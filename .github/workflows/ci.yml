@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  merge_group:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Workflow lint (actionlint + shellcheck, zizmor, pins)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.x"
+          cache: pip
+          cache-dependency-path: .github/ci/requirements.txt
+      - run: pip install -r .github/ci/requirements.txt
+      - name: actionlint
+        run: actionlint && actionlint examples/*.yml
+      - name: zizmor
+        run: zizmor --format github .
+      - name: SHA pins
+        run: python .github/ci/check_pins.py
+
+  # The one required check: branch rules need not list every job.
+  ci-pass:
+    name: ci-pass
+    if: always()
+    needs: [lint]
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: All jobs passed
+        env:
+          RESULTS: ${{ toJSON(needs.*.result) }}
+        run: jq -e 'all(. == "success")' <<< "$RESULTS"

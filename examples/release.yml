@@ -1,0 +1,83 @@
+# Caller skeleton: .github/workflows/release.yml in a repository that releases.
+# The tag-run jobs here are placeholders; take the real build, attest, attach and
+# publish jobs (with their permissions and registry environments) from the
+# release template for the repository's ecosystem.
+name: Release
+
+on:
+  push:
+    branches: [main]   # the default branch: Release Please
+    tags: ['v*']       # a release tag created by the release identity: build and publish
+  # Recovery only: `gh workflow run release.yml --ref vX.Y.Z` rebuilds an existing tag.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # Default-branch runs share one queue; each tag gets its own.
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release-please:
+    if: >-
+      github.event_name == 'push' && github.ref_type == 'branch' &&
+      github.ref_name == github.event.repository.default_branch
+    uses: mikejhill/workflows/.github/workflows/release-please.yml@<sha> # vX.Y.Z
+    permissions:
+      contents: read
+      pull-requests: read
+    with:
+      app-client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+      auto-merge: ${{ vars.RELEASE_AUTO_MERGE == 'true' }}
+    secrets:
+      RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+
+  release-ready:
+    name: Check the release tag
+    # The tag push, or a recovery dispatch on the tag: github.sha is the tag's commit.
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      # Draft releases are visible only with write access. This job checks out and
+      # runs nothing from the repository.
+      contents: write
+    steps:
+      - name: Check the tag and its release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.repository.default_branch }}
+          EVENT: ${{ github.event_name }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          tag=$GITHUB_REF_NAME
+          [[ "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]] || { echo "::error::Not a release tag: $tag"; exit 1; }
+          status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...$BASE" --jq .status)
+          [[ "$status" == ahead || "$status" == identical ]] || { echo "::error::$tag is not on $BASE"; exit 1; }
+          # Release Please creates the draft release just after the tag.
+          for _ in $(seq 1 18); do
+            release=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name == \"$tag\")" | head -n 1)
+            [ -n "$release" ] && break
+            sleep 10
+          done
+          [ -n "$release" ] || { echo "::error::No release for $tag"; exit 1; }
+          author=$(jq -r .author.login <<< "$release")
+          echo "Release $tag by $author, draft: $(jq -r .draft <<< "$release")"
+          # The tag push comes from the release identity, which also made the draft
+          # release. A recovery dispatch (a person) may find it draft or published.
+          if [ "$EVENT" = push ]; then
+            [ "$author" = "$ACTOR" ] || { echo "::error::Release $tag was created by $author, not the tag's pusher $ACTOR"; exit 1; }
+            [ "$(jq -r .draft <<< "$release")" = true ] || { echo "::error::Release $tag is already published"; exit 1; }
+          fi
+
+  build:
+    needs: release-ready
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - run: |
+          echo "Placeholder: ecosystem build into release-files/ from the tag's commit, then attest, attach and publish jobs."
