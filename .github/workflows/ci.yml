@@ -34,7 +34,7 @@ jobs:
       - name: zizmor
         run: zizmor --format github .
       - name: SHA pins
-        run: .github/ci/check-pins.sh
+        run: python .github/ci/check_pins.py
 
   # The one required check: branch rules need not list every job.
   ci-pass:
