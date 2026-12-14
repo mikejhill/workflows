@@ -1,7 +1,7 @@
 name: Release
 
 # This repository releases with its own reusable workflow. A release is only a tag
-# and a GitHub Release: callers pin the tag's commit SHA. Nothing is built.
+# and a published GitHub Release: callers pin the tag's commit SHA. Nothing is built.
 on:
   push:
     branches: [main]
@@ -20,11 +20,11 @@ jobs:
     # actionlint does not accept the $/ self-repository form yet.
     uses: ./.github/workflows/release-please.yml # zizmor: ignore[self-repository]
     permissions:
-      contents: write
-      pull-requests: write
-      issues: write
+      contents: read
+      pull-requests: read
     with:
       app-client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
       auto-merge: ${{ vars.RELEASE_AUTO_MERGE == 'true' }}
+      tag-run: false   # a release here is only the tag; nothing is built or attached
     secrets:
       RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}

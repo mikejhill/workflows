@@ -32,6 +32,14 @@ on:
           release identity write release-please--* branches.
         type: boolean
         default: false
+      tag-run:
+        description: >-
+          The caller builds and publishes from the release tag's own run. Requires
+          "draft": true and "force-tag-creation": true in the config, so the tag
+          exists before files are attached and the release is published. Set false
+          only where the tag is the whole release (nothing to build or attach).
+        type: boolean
+        default: true
       environment:
         description: >-
           Environment that holds the release credential. Its deployment branch
@@ -53,7 +61,7 @@ on:
         required: false
     outputs:
       release_created:
-        description: "'true' when this run created a release."
+        description: "'true' when this run created a release (single root package only)."
         value: ${{ jobs.release-please.outputs.release_created }}
       tag_name:
         value: ${{ jobs.release-please.outputs.tag_name }}
@@ -62,6 +70,9 @@ on:
       pr_number:
         description: Number of the open release PR, or empty.
         value: ${{ jobs.release-please.outputs.pr_number }}
+      auto_merge_armed:
+        description: "'true' when this run armed auto-merge on the release PR."
+        value: ${{ jobs.release-please.outputs.auto_merge_armed }}
 
 permissions: {}
 
@@ -71,16 +82,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: ${{ inputs.environment }}
-    # Caller grants: contents, pull-requests, issues: write.
+    # GITHUB_TOKEN only reads; every write uses the release identity's token.
+    # The caller grants at least these.
     permissions:
-      contents: write
-      pull-requests: write
-      issues: write   # release labels
+      contents: read
+      pull-requests: read
     outputs:
       release_created: ${{ steps.release.outputs.release_created }}
       tag_name: ${{ steps.release.outputs.tag_name }}
       version: ${{ steps.release.outputs.version }}
       pr_number: ${{ steps.update.outputs.number }}
+      auto_merge_armed: ${{ steps.arm.outputs.armed == 'true' }}
     steps:
       # Every attempt, re-runs included: an older commit's run would write with
       # that commit's workflow against today's default branch.
@@ -97,6 +109,22 @@ jobs:
           tip=$(gh api "repos/$GITHUB_REPOSITORY/branches/$DEFAULT_BRANCH" --jq .commit.sha)
           [ "$tip" = "$GITHUB_SHA" ] || { echo "::error::$DEFAULT_BRANCH moved to $tip; run the workflow for that commit"; exit 1; }
 
+      # The interface (outputs, branch name) assumes one root package, and a tag
+      # run needs the tag before the release is published.
+      - name: Check the Release Please config
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CONFIG: ${{ inputs.config-file }}
+          TAG_RUN: ${{ inputs.tag-run }}
+        run: |
+          config=$(gh api "repos/$GITHUB_REPOSITORY/contents/$CONFIG?ref=$GITHUB_SHA" -H "Accept: application/vnd.github.raw")
+          jq -e '.packages | keys == ["."]' <<< "$config" > /dev/null \
+            || { echo "::error::$CONFIG must define exactly one package, \".\""; exit 1; }
+          if [ "$TAG_RUN" = true ]; then
+            jq -e '.draft == true and ."force-tag-creation" == true' <<< "$config" > /dev/null \
+              || { echo "::error::$CONFIG needs \"draft\": true and \"force-tag-creation\": true for a tag-run release (or pass tag-run: false)"; exit 1; }
+          fi
+
       - id: app-token
         if: inputs.identity == 'app'
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
@@ -108,24 +136,28 @@ jobs:
           permission-issues: write
 
       # Fail fast: exactly the declared credential, never a GITHUB_TOKEN fallback.
-      # A release PR opened with GITHUB_TOKEN gets no checks, and a merge made with
-      # it starts no tag run.
+      # GITHUB_TOKEN events start no unattended checks on the release PR, and a tag
+      # it creates starts no tag run.
       - name: Require the release identity
         id: identity
         env:
           IDENTITY: ${{ inputs.identity }}
           ENVIRONMENT: ${{ inputs.environment }}
           APP_TOKEN: ${{ steps.app-token.outputs.token }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
           PAT: ${{ secrets.RELEASE_PLEASE_TOKEN }}
         run: |
           case "$IDENTITY" in
             app)
-              [ -n "$APP_TOKEN" ] || { echo "::error::release App not configured: pass app-client-id (repository variable RELEASE_APP_CLIENT_ID), store secret RELEASE_APP_PRIVATE_KEY in environment $ENVIRONMENT, and pass it to this workflow"; exit 1; } ;;
+              [ -n "$APP_TOKEN" ] || { echo "::error::release App not configured: pass app-client-id (repository variable RELEASE_APP_CLIENT_ID), store secret RELEASE_APP_PRIVATE_KEY in environment $ENVIRONMENT, and pass it to this workflow"; exit 1; }
+              login="${APP_SLUG}[bot]" ;;
             pat)
-              [ -n "$PAT" ] || { echo "::error::RELEASE_PLEASE_TOKEN not configured: store it in environment $ENVIRONMENT and pass it to this workflow"; exit 1; } ;;
+              [ -n "$PAT" ] || { echo "::error::RELEASE_PLEASE_TOKEN not configured: store it in environment $ENVIRONMENT and pass it to this workflow"; exit 1; }
+              login=$(GH_TOKEN=$PAT gh api user --jq .login) ;;
             *)
               echo "::error::identity must be app or pat"; exit 1 ;;
           esac
+          echo "login=$login" >> "$GITHUB_OUTPUT"
 
       - id: release
         uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a # v5.0.2
@@ -135,57 +167,95 @@ jobs:
           manifest-file: ${{ inputs.manifest-file }}
 
       # Runs even when this push also created a release: one invocation can release
-      # and open the next release PR. Keeps the PR's head current with the default
-      # branch, pushed as the release identity so its PR events start every check.
-      - name: Bring the release PR up to date
+      # and open the next release PR. Only a PR the release identity opened from
+      # this repository's release branch into the default branch is touched. Its
+      # head is brought up to date as the release identity, so its PR events start
+      # every check, and the head it ends on is the one auto-merge may merge.
+      - name: Validate the release PR and bring it up to date
         id: update
         env:
           GH_TOKEN: ${{ github.token }}
           PR_TOKEN: ${{ steps.app-token.outputs.token || secrets.RELEASE_PLEASE_TOKEN }}
           CREATED_PR: ${{ steps.release.outputs.pr }}
           BASE: ${{ github.event.repository.default_branch }}
+          AUTHOR: ${{ steps.identity.outputs.login }}
         run: |
           repo=$GITHUB_REPOSITORY
-          number=$(jq -r 'select(type == "object") | .number // empty' <<< "${CREATED_PR:-null}" 2>/dev/null || true)
+          branch="release-please--branches--$BASE"
+          number=$(jq -r 'select(type == "object") | .number // empty' <<< "${CREATED_PR:-null}")
           if [ -z "$number" ]; then
-            number=$(gh pr list --repo "$repo" --state open --base "$BASE" --label "autorelease: pending" \
-              --json number,headRefName,isCrossRepository \
-              --jq '[.[] | select(.isCrossRepository | not) | select(.headRefName | startswith("release-please--"))] | .[0].number // empty')
+            numbers=$(gh api "repos/$repo/pulls?state=open&base=$BASE&head=${GITHUB_REPOSITORY_OWNER}:$branch&per_page=100" --jq '.[].number')
+            case $(wc -w <<< "$numbers") in
+              0) echo "No open release PR"; exit 0 ;;
+              1) number=$numbers ;;
+              *) echo "::error::Several open PRs from $branch: $numbers"; exit 1 ;;
+            esac
           fi
-          [ -z "$number" ] && { echo "No open release PR"; exit 0; }
-          echo "number=$number" >> "$GITHUB_OUTPUT"
-          branch=$(gh api "repos/$repo/pulls/$number" --jq .head.ref)
-          if [ "$(gh api "repos/$repo/compare/$branch...$GITHUB_SHA" --jq .ahead_by)" != "0" ]; then
-            GH_TOKEN=$PR_TOKEN gh api -X PUT "repos/$repo/pulls/$number/update-branch" --silent
-            # The update is asynchronous; wait for it so auto-merge never uses the old head.
+          pr=$(gh api "repos/$repo/pulls/$number")
+          problem=$(jq -r --arg repo "$repo" --arg base "$BASE" --arg branch "$branch" --arg author "$AUTHOR" '
+            if .state != "open" then "is not open"
+            elif .head.repo.full_name != $repo then "comes from \(.head.repo.full_name // "a deleted repository")"
+            elif .base.ref != $base then "targets \(.base.ref)"
+            elif .head.ref != $branch then "comes from branch \(.head.ref)"
+            elif .user.login != $author then "was opened by \(.user.login), not \($author)"
+            else empty end' <<< "$pr")
+          if [ -n "$problem" ]; then
+            echo "::warning::Release PR #$number $problem; leaving it alone"
+            exit 0
+          fi
+          head=$(jq -r .head.sha <<< "$pr")
+          ahead=$(gh api "repos/$repo/compare/$head...$GITHUB_SHA" --jq .ahead_by)
+          if [ "$ahead" != 0 ]; then
+            GH_TOKEN=$PR_TOKEN gh api -X PUT "repos/$repo/pulls/$number/update-branch" -f expected_head_sha="$head" --silent
+            # The update is asynchronous. Accept only the merge of this head and this
+            # commit, so auto-merge never arms an old or foreign head.
+            synced=
             for _ in $(seq 1 12); do
               sleep 5
-              if [ "$(gh api "repos/$repo/compare/$branch...$GITHUB_SHA" --jq .ahead_by)" = "0" ]; then
-                exit 0
-              fi
+              new=$(gh api "repos/$repo/pulls/$number" --jq .head.sha)
+              [ "$new" = "$head" ] && continue
+              parents=$(gh api "repos/$repo/commits/$new" --jq '[.parents[].sha] | sort | join(" ")')
+              expected=$(printf '%s\n' "$head" "$GITHUB_SHA" | sort | paste -sd' ')
+              if [ "$parents" = "$expected" ]; then synced=$new; break; fi
+              echo "::warning::Release PR #$number moved to $new, not the update of $head; auto-merge is skipped this run"
+              echo "number=$number" >> "$GITHUB_OUTPUT"
+              exit 0
             done
-            echo "::warning::The release PR did not pick up $GITHUB_SHA in time; auto-merge is skipped this run"
-            echo "stale=true" >> "$GITHUB_OUTPUT"
+            if [ -z "$synced" ]; then
+              echo "::warning::Release PR #$number did not pick up $GITHUB_SHA in time; auto-merge is skipped this run"
+              echo "number=$number" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            head=$synced
           fi
+          { echo "number=$number"; echo "head=$head"; } >> "$GITHUB_OUTPUT"
 
       # Opt-in (auto-merge input): the release PR merges itself, as the release
-      # identity, once its required checks pass. A writer's later push would keep
-      # auto-merge armed, so a ruleset must let only the identity write the branch.
+      # identity, once its required checks pass, and only at the head validated
+      # above. A writer's later push would keep auto-merge armed, so a ruleset must
+      # let only the release identity write the release branch. Arming also on
+      # pushes that leave the PR unchanged lets a failed attempt recover.
       - name: Arm auto-merge on the release PR
-        if: inputs.auto-merge && steps.update.outputs.stale != 'true'
+        id: arm
+        if: inputs.auto-merge && steps.update.outputs.head != ''
         # Optional: a failure here must not fail the job that gates this run's release.
         continue-on-error: true
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token || secrets.RELEASE_PLEASE_TOKEN }}
-          PR_JSON: ${{ steps.release.outputs.pr }}
+          NUMBER: ${{ steps.update.outputs.number }}
+          HEAD: ${{ steps.update.outputs.head }}
         run: |
           repo=$GITHUB_REPOSITORY
-          # Only the PR Release Please reported in this run; never guess.
-          number=$(jq -r 'select(type == "object") | .number // empty' <<< "${PR_JSON:-null}" 2>/dev/null || true)
-          [ -z "$number" ] && { echo "No release PR reported by this run"; exit 0; }
           # Use a linear merge method the repository allows.
           method=$(gh api "repos/$repo" --jq 'if .allow_squash_merge then "--squash" elif .allow_rebase_merge then "--rebase" else "" end')
           [ -z "$method" ] && { echo "::warning::Neither squash nor rebase merging is enabled"; exit 0; }
-          # Arm only for the head this run saw.
-          head=$(gh api "repos/$repo/pulls/$number" --jq .head.sha)
-          gh pr merge "$number" --repo "$repo" --auto --match-head-commit "$head" "$method"
+          gh pr merge "$NUMBER" --repo "$repo" --auto --match-head-commit "$HEAD" "$method"
+          echo "armed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Report an auto-merge failure
+        if: inputs.auto-merge && steps.arm.outcome == 'failure'
+        env:
+          NUMBER: ${{ steps.update.outputs.number }}
+        run: |
+          echo "::warning::Could not arm auto-merge on release PR #$NUMBER; the next push retries"
+          echo "Auto-merge was not armed on release PR #$NUMBER; the next push to the default branch retries." >> "$GITHUB_STEP_SUMMARY"

@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   lint:
-    name: Workflow lint (actionlint, zizmor, pins)
+    name: Workflow lint (actionlint + shellcheck, zizmor, pins)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -30,7 +30,7 @@ jobs:
           cache-dependency-path: .github/ci/requirements.txt
       - run: pip install -r .github/ci/requirements.txt
       - name: actionlint
-        run: actionlint
+        run: actionlint && actionlint examples/*.yml
       - name: zizmor
         run: zizmor --format github .
       - name: SHA pins

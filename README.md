@@ -20,9 +20,8 @@ jobs:
       github.ref_name == github.event.repository.default_branch
     uses: mikejhill/workflows/.github/workflows/release-please.yml@<sha> # vX.Y.Z
     permissions:
-      contents: write
-      pull-requests: write
-      issues: write
+      contents: read
+      pull-requests: read
     with:
       app-client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
       auto-merge: ${{ vars.RELEASE_AUTO_MERGE == 'true' }}
@@ -30,22 +29,28 @@ jobs:
       RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
 ```
 
-A full caller, with the tag-run jobs it keeps, is in [`examples/release.yml`](examples/release.yml).
+A caller skeleton, with placeholders for the tag-run jobs it keeps, is in [`examples/release.yml`](examples/release.yml). The caller must grant at least `contents: read` and `pull-requests: read`; every write uses the release identity's token, not `GITHUB_TOKEN`.
 
 | Input | Default | Meaning |
 | --- | --- | --- |
 | `identity` | `app` | `app` (release App) or `pat` (`RELEASE_PLEASE_TOKEN`). A missing credential fails the run; there is no `GITHUB_TOKEN` fallback |
 | `app-client-id` | `''` | The release App's client ID, from the repository variable `RELEASE_APP_CLIENT_ID` |
-| `auto-merge` | `false` | Arm auto-merge on the release PR for the head this run saw |
+| `auto-merge` | `false` | Arm auto-merge on the release PR at the head this run validated |
+| `tag-run` | `true` | The caller builds and publishes from the tag's own run: the config must set `"draft": true` and `"force-tag-creation": true`. `false` where the tag is the whole release |
 | `environment` | `main` | Caller environment holding the credential |
 | `config-file` | `release-please-config.json` | Release Please config |
 | `manifest-file` | `.release-please-manifest.json` | Release Please manifest |
 
 Secrets (pass by name, not `secrets: inherit`): `RELEASE_APP_PRIVATE_KEY` or `RELEASE_PLEASE_TOKEN`.
-Outputs: `release_created`, `tag_name`, `version`, `pr_number`.
+Outputs: `release_created`, `tag_name`, `version`, `pr_number`, `auto_merge_armed`.
+
+The config must define exactly one package, `"."` (the run fails otherwise): Release Please prefixes outputs of other packages and names their branches differently.
+
+The release PR is touched (updated, armed) only when the release identity opened it, from this repository's `release-please--branches--<default branch>`, into the default branch. Auto-merge is armed only for the head the run validated: the previous head merged with the pushed commit. A failed arming is retried on the next push.
 
 ### Caller repository setup
 
+- **Release Please config** with one root package, `"draft": true` and `"force-tag-creation": true`, and a `.release-please-manifest.json` holding the current version (`{ ".": "0.1.0" }`).
 - **Environment** `main`, deployment branches limited to the default branch, holding `RELEASE_APP_PRIVATE_KEY`. The called job declares the environment, so the caller's environment secret resolves there; a caller job cannot declare it.
 - **Variables** `RELEASE_APP_CLIENT_ID`, and `RELEASE_AUTO_MERGE=true` where release PRs merge themselves.
 - **Release App** installed on the repository (Contents, Pull requests, Issues: read and write).
@@ -66,7 +71,7 @@ Releases follow Conventional Commits through Release Please. Callers pin a relea
 
 ```sh
 pip install -r .github/ci/requirements.txt
-actionlint && zizmor . && .github/ci/check-pins.sh
+actionlint && actionlint examples/*.yml && zizmor . && .github/ci/check-pins.sh
 ```
 
 Every `uses:` is SHA-pinned with a version comment, because callers run these pins.

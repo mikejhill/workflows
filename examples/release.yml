@@ -1,4 +1,7 @@
-# Caller example: .github/workflows/release.yml in a repository that releases.
+# Caller skeleton: .github/workflows/release.yml in a repository that releases.
+# The tag-run jobs here are placeholders; take the real build, attest, attach and
+# publish jobs (with their permissions and registry environments) from the
+# release template for the repository's ecosystem.
 name: Release
 
 on:
@@ -23,9 +26,8 @@ jobs:
       github.ref_name == github.event.repository.default_branch
     uses: mikejhill/workflows/.github/workflows/release-please.yml@<sha> # vX.Y.Z
     permissions:
-      contents: write
-      pull-requests: write
-      issues: write
+      contents: read
+      pull-requests: read
     with:
       app-client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
       auto-merge: ${{ vars.RELEASE_AUTO_MERGE == 'true' }}
@@ -36,5 +38,19 @@ jobs:
     # The tag push, or a recovery dispatch on the tag: github.sha is the tag's commit.
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
     steps:
-      - run: echo "ecosystem build, attest, attach, publish: see the release template"
+      # Recovery dispatches accept any ref, so accept only a release tag on the
+      # default branch (the tag rulesets limit who can create one).
+      - name: Check the release tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.repository.default_branch }}
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "::error::Not a release tag: $GITHUB_REF_NAME"; exit 1; }
+          status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...$BASE" --jq .status)
+          [[ "$status" == ahead || "$status" == identical ]] || { echo "::error::$GITHUB_REF_NAME is not on $BASE"; exit 1; }
+      - run: |
+          echo "Placeholder: ecosystem build into release-files/, then attest, attach and publish jobs."
