@@ -7,8 +7,7 @@
   "packages": {
     ".": {
       "package-name": "workflows",
-      "changelog-path": "CHANGELOG.md",
-      "release-as": "1.0.0"
+      "changelog-path": "CHANGELOG.md"
     }
   },
   "changelog-sections": [
@@ -57,5 +56,7 @@
       "section": "Miscellaneous",
       "hidden": true
     }
-  ]
+  ],
+  "initial-version": "1.0.0",
+  "always-update": true
 }

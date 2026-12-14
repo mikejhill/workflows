@@ -58,16 +58,18 @@ jobs:
           [[ "$status" == ahead || "$status" == identical ]] || { echo "::error::$tag is not on $BASE"; exit 1; }
           # Release Please creates the draft release just after the tag.
           for _ in $(seq 1 18); do
-            release=$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq "[.[] | select(.tag_name == \"$tag\")][0] // empty")
+            release=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name == \"$tag\")" | head -n 1)
             [ -n "$release" ] && break
             sleep 10
           done
           [ -n "$release" ] || { echo "::error::No release for $tag"; exit 1; }
           author=$(jq -r .author.login <<< "$release")
           echo "Release $tag by $author, draft: $(jq -r .draft <<< "$release")"
-          # The tag push comes from the release identity, which also made the release.
-          if [ "$EVENT" = push ] && [ "$author" != "$ACTOR" ]; then
-            echo "::error::Release $tag was created by $author, not the tag's pusher $ACTOR"; exit 1
+          # The tag push comes from the release identity, which also made the draft
+          # release. A recovery dispatch (a person) may find it draft or published.
+          if [ "$EVENT" = push ]; then
+            [ "$author" = "$ACTOR" ] || { echo "::error::Release $tag was created by $author, not the tag's pusher $ACTOR"; exit 1; }
+            [ "$(jq -r .draft <<< "$release")" = true ] || { echo "::error::Release $tag is already published"; exit 1; }
           fi
 
   build:

@@ -27,8 +27,9 @@ on:
       auto-merge:
         description: >-
           Arm auto-merge on the release PR Release Please reports, so it merges
-          itself, as the release identity, once required checks pass. When false,
-          auto-merge left on the release PR is turned off. Pass
+          itself, as the release identity, once required checks pass. Needs
+          "always-update": true in the config. When false, auto-merge left on the
+          release PR is turned off. Pass
           vars.RELEASE_AUTO_MERGE == 'true'. Needs a ruleset that lets only the
           release identity write release-please--* branches.
         type: boolean
@@ -106,6 +107,7 @@ jobs:
     env:
       PENDING_LABEL: 'autorelease: pending'
       SNOOZE_LABEL: 'autorelease: snooze'
+      SNAPSHOT_LABEL: 'autorelease: snapshot'
     steps:
       # Every attempt, re-runs included: Release Please reads the live default
       # branch, so only the run for its tip may write. Checked again right before
@@ -134,14 +136,21 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CONFIG: ${{ inputs.config-file }}
           TAG_RUN: ${{ inputs.tag-run }}
+          AUTO_MERGE: ${{ inputs.auto-merge }}
           BASE: ${{ steps.base.outputs.branch }}
         run: |
           path=$(jq -rn --arg p "$CONFIG" '$p | split("/") | map(@uri) | join("/")')
           config=$(gh api -X GET "repos/$GITHUB_REPOSITORY/contents/$path" -f ref="$GITHUB_SHA" -H "Accept: application/vnd.github.raw")
           jq -e '.packages | keys == ["."]' <<< "$config" > /dev/null \
             || { echo "::error::$CONFIG must define exactly one package, \".\""; exit 1; }
-          problems=$(jq -r --argjson tagrun "$TAG_RUN" '(del(.packages) + .packages["."]) as $c
+          problems=$(jq -r --argjson tagrun "$TAG_RUN" --argjson automerge "$AUTO_MERGE" '(del(.packages) + .packages["."]) as $c
             | [ (if ($c | has("label") or has("release-label") or has("snapshot-label")) then "custom labels are not supported" else empty end),
+                # A grouped release PR or a Java snapshot PR uses another branch name.
+                (if $c["separate-pull-requests"] == false then "separate-pull-requests must not be false" else empty end),
+                (if ($c["release-type"] // "" | test("^(java|maven)")) and $c["skip-snapshot"] != true then "skip-snapshot must be true for Java release types" else empty end),
+                # Auto-merge re-arms only a PR Release Please updated in this run, so it
+                # must update the PR on every push.
+                (if $automerge and $c["always-update"] != true then "always-update must be true with auto-merge" else empty end),
                 (if $tagrun and $c.draft != true then "draft must be true" else empty end),
                 (if $tagrun and $c["force-tag-creation"] != true then "force-tag-creation must be true" else empty end),
                 (if $tagrun and $c["include-component-in-tag"] != false then "include-component-in-tag must be false" else empty end),
@@ -210,17 +219,16 @@ jobs:
           BASE: ${{ steps.base.outputs.branch }}
           AUTHOR: ${{ steps.identity.outputs.login }}
           BRANCH: ${{ steps.config.outputs.branch }}
-          WANT_AUTO_MERGE: ${{ inputs.auto-merge }}
         run: |
           repo=$GITHUB_REPOSITORY
           # shellcheck disable=SC2016  # a jq program, expanded by jq
           judge='
             select((.head.repo.full_name == $repo and (.head.ref | startswith("release-please--")))
-                   or ([.labels[].name] | index($pending) or index($snooze)))
+                   or ([.labels[].name] | index($pending) or index($snooze) or index($snapshot)))
             | if .head.repo.full_name != $repo or .base.ref != $base or .head.ref != $branch or .user.login != $author
               then "#\(.number) (\(.user.login), \(.head.repo.full_name // "deleted"):\(.head.ref) -> \(.base.ref))" else empty end'
           args=(--arg repo "$repo" --arg base "$BASE" --arg author "$AUTHOR" --arg branch "$BRANCH"
-                --arg pending "$PENDING_LABEL" --arg snooze "$SNOOZE_LABEL")
+                --arg pending "$PENDING_LABEL" --arg snooze "$SNOOZE_LABEL" --arg snapshot "$SNAPSHOT_LABEL")
           open_prs=$(gh api --paginate -X GET "repos/$repo/pulls" -f state=open -f per_page=100 --jq '.[]')
           bad=$(jq -r "${args[@]}" "$judge" <<< "$open_prs")
           closed=$(gh api --paginate -X GET "repos/$repo/issues" -f state=closed -f labels="$PENDING_LABEL" -f per_page=100 \
@@ -238,11 +246,10 @@ jobs:
             'select(.head.repo.full_name == $repo and .head.ref == $branch) | .number' <<< "$open_prs")
           [ -z "$number" ] && exit 0
           echo "number=$number" >> "$GITHUB_OUTPUT"
-          # Opting out takes effect before Release Please touches the PR.
-          if [ "$WANT_AUTO_MERGE" != true ]; then
-            armed=$(gh api "repos/$repo/pulls/$number" --jq '.auto_merge != null')
-            if [ "$armed" = true ]; then gh pr merge "$number" --repo "$repo" --disable-auto; fi
-          fi
+          # Auto-merge never carries over to a head Release Please is about to write:
+          # it is armed again only after that head is validated.
+          armed=$(gh api "repos/$repo/pulls/$number" --jq '.auto_merge != null')
+          if [ "$armed" = true ]; then gh pr merge "$number" --repo "$repo" --disable-auto; fi
 
       - name: Recheck the default branch before Release Please
         env:
