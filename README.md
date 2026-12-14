@@ -50,8 +50,8 @@ A caller skeleton, with placeholders for the tag-run jobs it keeps, is in [`exam
 | --- | --- |
 | `release_created` | `'true'` when this run created the release; empty otherwise |
 | `tag_name`, `version` | The created tag (`vX.Y.Z`) and version; empty when nothing was released |
-| `pr_number` | The validated open release PR; empty when there is none or it failed validation |
-| `auto_merge_armed` | `'true'` when the release PR has auto-merge enabled or merged at once after this run, else `'false'` |
+| `pr_number` | The release PR Release Please reported and this run validated; empty otherwise |
+| `auto_merge_armed` | `'true'` when the open release PR (reported or not) has auto-merge enabled, or merged, at the end of the run; else `'false'` |
 
 With a PAT:
 
@@ -65,9 +65,11 @@ With a PAT:
 
 The config must define exactly one package, `"."` (the run fails otherwise): Release Please prefixes outputs of other packages and names their branches differently.
 
-**Trust boundary.** Release Please force-pushes its branch, edits the open PR from it, and tags merged PRs still labeled `autorelease: pending`. So before it runs with write access, every open PR from a `release-please--*` branch or labeled pending, and every merged PR still labeled pending, must be the release identity's, from this repository's release branch (`release-please--branches--<default branch>`, or with `--components--<package-name>` when the root package sets `package-name`), into the default branch. Otherwise the run fails until a person closes (open) or relabels (merged) that PR. Custom `label`/`release-label`/`snapshot-label` settings are refused.
+**Release branch.** The root package must set `package-name` (or `component`): the release branch is `release-please--branches--<default branch>--components--<component>`, where the component is `component`, else `package-name` without an npm scope. Branch and component may use only letters, digits, `.`, `_` and `-`. Custom `label`, `release-label` and `snapshot-label` settings are refused.
 
-Only the PR Release Please reports in this run is touched: it is checked again, brought up to date as the release identity (auto-merge is turned off first, so it never carries over to an unvalidated head), and armed only at the head the run validated, the previous head merged with the pushed commit. A push that leaves the release PR unchanged does not re-arm it; a failed arming is retried by the next push that changes the release PR. With `auto-merge: false`, auto-merge left on the release PR is turned off. Every write happens only while the pushed commit is the default branch's tip.
+**Trust boundary.** Release Please force-pushes its branch, edits and reopens PRs from it, and tags merged PRs still labeled `autorelease: pending`. So before it runs with write access, every PR it could act on (open from this repository's `release-please--*` branches, or labeled `autorelease: pending` or `autorelease: snooze`) must be the release identity's, from the release branch, into the default branch; otherwise the run fails until a person closes or relabels that PR. Fork PRs count only when labeled, which needs triage access. With `auto-merge: false`, auto-merge on the open release PR is turned off at this point, before Release Please writes, and the run fails if it is armed again by the end.
+
+Only the PR Release Please reports in this run is updated and armed: it is checked again, brought up to date as the release identity (auto-merge turned off first, so it never carries over to an unvalidated head), and armed only at the head the run validated, the previous head merged with the pushed commit. A push that leaves the release PR unchanged does not re-arm it; a failed arming is retried by the next push that changes the release PR. Every write happens only while the pushed commit is the default branch's tip.
 
 ### Caller repository setup
 
@@ -86,12 +88,11 @@ Only the PR Release Please reports in this run is touched: it is checked again, 
   ```
 
 - **Environment** `main`, deployment branches limited to the default branch, holding `RELEASE_APP_PRIVATE_KEY`. The called job declares the environment, so the caller's environment secret resolves there; a caller job cannot declare it.
-- **Default branch and package name** without `/`: ruleset patterns' `*` does not match it.
 - **Variables** `RELEASE_APP_CLIENT_ID`, and `RELEASE_AUTO_MERGE=true` where release PRs merge themselves.
 - **Release App** installed on the repository (Contents, Pull requests, Issues: read and write).
 - **Actions policy**: if the repository allows only selected actions, allow `mikejhill/workflows/.github/workflows/*`, `googleapis/release-please-action@*` and `actions/create-github-app-token@*`. If it limits which actors may run privileged workflows, allow the release App.
 - **Rulesets**: on `refs/tags/v*`, creation with only the release App as bypass actor, and update and deletion with no bypass, so a tag run and its recovery dispatch only ever see a tag the App created and nobody moved; with auto-merge, a "Release branch writer" ruleset that lets only the App create and update `release-please--branches--*`.
-- **Tag-run jobs** (caller-owned): build with `contents: read`; attest and attach with `contents: write`, `id-token: write` and `attestations: write`; each registry publish in its own job with its registry environment (deployment policy `tag:v*`) and `id-token: write` for trusted publishing. The recovery dispatch must accept only a `vX.Y.Z` tag on the default branch, as in the skeleton.
+- **Tag-run jobs** (caller-owned): build with `contents: read`; attest and attach with `contents: write`, `id-token: write` and `attestations: write`; each registry publish in its own job with its registry environment (deployment policy `tag:v*`) and `id-token: write` for trusted publishing. A `contents: write` job without checkout first checks the tag (a `vX.Y.Z` tag on the default branch) and that its release exists and was made by the tag's pusher, as in the skeleton; draft releases are invisible to read-only tokens.
 - **Auto-merge** allowed on the repository, and the default branch requiring the aggregate CI check, when `RELEASE_AUTO_MERGE` is on.
 
 ### Not shared
