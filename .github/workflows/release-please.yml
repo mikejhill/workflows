@@ -1,0 +1,191 @@
+name: Release Please
+
+# Reusable: the version-and-changelog half of a release. Run it from the caller's
+# release.yml on every push to the default branch. It opens or updates one release
+# PR, and once that PR merges it creates the vX.Y.Z tag and a draft GitHub Release
+# as the release identity. That identity's tag push starts the caller's tag run,
+# which builds, attests and publishes; this workflow never builds or publishes.
+#
+# The github context in a called workflow is the caller's (its repository, ref and
+# commit), and the job's environment is the caller repository's environment of that
+# name. Repository variables are passed as inputs so the call shows every setting.
+on:
+  workflow_call:
+    inputs:
+      identity:
+        description: >-
+          Release identity: app (the owner's release App; default) or pat
+          (RELEASE_PLEASE_TOKEN). A missing credential fails the run.
+        type: string
+        default: app
+      app-client-id:
+        description: >-
+          Client ID of the release App (identity app). Pass
+          vars.RELEASE_APP_CLIENT_ID.
+        type: string
+        default: ''
+      auto-merge:
+        description: >-
+          Arm auto-merge on the release PR so it merges itself, as the release
+          identity, once required checks pass. Pass
+          vars.RELEASE_AUTO_MERGE == 'true'. Needs a ruleset that lets only the
+          release identity write release-please--* branches.
+        type: boolean
+        default: false
+      environment:
+        description: >-
+          Environment that holds the release credential. Its deployment branch
+          policy must allow only the default branch.
+        type: string
+        default: main
+      config-file:
+        type: string
+        default: release-please-config.json
+      manifest-file:
+        type: string
+        default: .release-please-manifest.json
+    secrets:
+      # Pass by name from the caller (not `secrets: inherit`); the value comes from
+      # the environment above, which takes precedence over a repository secret.
+      RELEASE_APP_PRIVATE_KEY:
+        required: false
+      RELEASE_PLEASE_TOKEN:
+        required: false
+    outputs:
+      release_created:
+        description: "'true' when this run created a release."
+        value: ${{ jobs.release-please.outputs.release_created }}
+      tag_name:
+        value: ${{ jobs.release-please.outputs.tag_name }}
+      version:
+        value: ${{ jobs.release-please.outputs.version }}
+      pr_number:
+        description: Number of the open release PR, or empty.
+        value: ${{ jobs.release-please.outputs.pr_number }}
+
+permissions: {}
+
+jobs:
+  release-please:
+    name: Version and changelog
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: ${{ inputs.environment }}
+    # Caller grants: contents, pull-requests, issues: write.
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write   # release labels
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+      version: ${{ steps.release.outputs.version }}
+      pr_number: ${{ steps.update.outputs.number }}
+    steps:
+      # Every attempt, re-runs included: an older commit's run would write with
+      # that commit's workflow against today's default branch.
+      - name: Require a push to the current default branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if [ "$EVENT" != push ] || [ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]; then
+            echo "::error::Call this workflow only from a push to $DEFAULT_BRANCH (got $EVENT on $GITHUB_REF)"
+            exit 1
+          fi
+          tip=$(gh api "repos/$GITHUB_REPOSITORY/branches/$DEFAULT_BRANCH" --jq .commit.sha)
+          [ "$tip" = "$GITHUB_SHA" ] || { echo "::error::$DEFAULT_BRANCH moved to $tip; run the workflow for that commit"; exit 1; }
+
+      - id: app-token
+        if: inputs.identity == 'app'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ inputs.app-client-id }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-issues: write
+
+      # Fail fast: exactly the declared credential, never a GITHUB_TOKEN fallback.
+      # A release PR opened with GITHUB_TOKEN gets no checks, and a merge made with
+      # it starts no tag run.
+      - name: Require the release identity
+        id: identity
+        env:
+          IDENTITY: ${{ inputs.identity }}
+          ENVIRONMENT: ${{ inputs.environment }}
+          APP_TOKEN: ${{ steps.app-token.outputs.token }}
+          PAT: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+        run: |
+          case "$IDENTITY" in
+            app)
+              [ -n "$APP_TOKEN" ] || { echo "::error::release App not configured: pass app-client-id (repository variable RELEASE_APP_CLIENT_ID), store secret RELEASE_APP_PRIVATE_KEY in environment $ENVIRONMENT, and pass it to this workflow"; exit 1; } ;;
+            pat)
+              [ -n "$PAT" ] || { echo "::error::RELEASE_PLEASE_TOKEN not configured: store it in environment $ENVIRONMENT and pass it to this workflow"; exit 1; } ;;
+            *)
+              echo "::error::identity must be app or pat"; exit 1 ;;
+          esac
+
+      - id: release
+        uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a # v5.0.2
+        with:
+          token: ${{ steps.app-token.outputs.token || secrets.RELEASE_PLEASE_TOKEN }}
+          config-file: ${{ inputs.config-file }}
+          manifest-file: ${{ inputs.manifest-file }}
+
+      # Runs even when this push also created a release: one invocation can release
+      # and open the next release PR. Keeps the PR's head current with the default
+      # branch, pushed as the release identity so its PR events start every check.
+      - name: Bring the release PR up to date
+        id: update
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_TOKEN: ${{ steps.app-token.outputs.token || secrets.RELEASE_PLEASE_TOKEN }}
+          CREATED_PR: ${{ steps.release.outputs.pr }}
+          BASE: ${{ github.event.repository.default_branch }}
+        run: |
+          repo=$GITHUB_REPOSITORY
+          number=$(jq -r 'select(type == "object") | .number // empty' <<< "${CREATED_PR:-null}" 2>/dev/null || true)
+          if [ -z "$number" ]; then
+            number=$(gh pr list --repo "$repo" --state open --base "$BASE" --label "autorelease: pending" \
+              --json number,headRefName,isCrossRepository \
+              --jq '[.[] | select(.isCrossRepository | not) | select(.headRefName | startswith("release-please--"))] | .[0].number // empty')
+          fi
+          [ -z "$number" ] && { echo "No open release PR"; exit 0; }
+          echo "number=$number" >> "$GITHUB_OUTPUT"
+          branch=$(gh api "repos/$repo/pulls/$number" --jq .head.ref)
+          if [ "$(gh api "repos/$repo/compare/$branch...$GITHUB_SHA" --jq .ahead_by)" != "0" ]; then
+            GH_TOKEN=$PR_TOKEN gh api -X PUT "repos/$repo/pulls/$number/update-branch" --silent
+            # The update is asynchronous; wait for it so auto-merge never uses the old head.
+            for _ in $(seq 1 12); do
+              sleep 5
+              if [ "$(gh api "repos/$repo/compare/$branch...$GITHUB_SHA" --jq .ahead_by)" = "0" ]; then
+                exit 0
+              fi
+            done
+            echo "::warning::The release PR did not pick up $GITHUB_SHA in time; auto-merge is skipped this run"
+            echo "stale=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Opt-in (auto-merge input): the release PR merges itself, as the release
+      # identity, once its required checks pass. A writer's later push would keep
+      # auto-merge armed, so a ruleset must let only the identity write the branch.
+      - name: Arm auto-merge on the release PR
+        if: inputs.auto-merge && steps.update.outputs.stale != 'true'
+        # Optional: a failure here must not fail the job that gates this run's release.
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token || secrets.RELEASE_PLEASE_TOKEN }}
+          PR_JSON: ${{ steps.release.outputs.pr }}
+        run: |
+          repo=$GITHUB_REPOSITORY
+          # Only the PR Release Please reported in this run; never guess.
+          number=$(jq -r 'select(type == "object") | .number // empty' <<< "${PR_JSON:-null}" 2>/dev/null || true)
+          [ -z "$number" ] && { echo "No release PR reported by this run"; exit 0; }
+          # Use a linear merge method the repository allows.
+          method=$(gh api "repos/$repo" --jq 'if .allow_squash_merge then "--squash" elif .allow_rebase_merge then "--rebase" else "" end')
+          [ -z "$method" ] && { echo "::warning::Neither squash nor rebase merging is enabled"; exit 0; }
+          # Arm only for the head this run saw.
+          head=$(gh api "repos/$repo/pulls/$number" --jq .head.sha)
+          gh pr merge "$number" --repo "$repo" --auto --match-head-commit "$head" "$method"

@@ -1,0 +1,40 @@
+# Caller example: .github/workflows/release.yml in a repository that releases.
+name: Release
+
+on:
+  push:
+    branches: [main]   # the default branch: Release Please
+    tags: ['v*']       # a release tag created by the release identity: build and publish
+  # Recovery only: `gh workflow run release.yml --ref vX.Y.Z` rebuilds an existing tag.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # Default-branch runs share one queue; each tag gets its own.
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release-please:
+    if: >-
+      github.event_name == 'push' && github.ref_type == 'branch' &&
+      github.ref_name == github.event.repository.default_branch
+    uses: mikejhill/workflows/.github/workflows/release-please.yml@<sha> # vX.Y.Z
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    with:
+      app-client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+      auto-merge: ${{ vars.RELEASE_AUTO_MERGE == 'true' }}
+    secrets:
+      RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+
+  build:
+    # The tag push, or a recovery dispatch on the tag: github.sha is the tag's commit.
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "ecosystem build, attest, attach, publish: see the release template"
