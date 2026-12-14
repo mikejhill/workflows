@@ -26,8 +26,9 @@ on:
         default: ''
       auto-merge:
         description: >-
-          Arm auto-merge on the release PR so it merges itself, as the release
-          identity, once required checks pass. Pass
+          Arm auto-merge on the release PR Release Please reports, so it merges
+          itself, as the release identity, once required checks pass. When false,
+          auto-merge left on the release PR is turned off. Pass
           vars.RELEASE_AUTO_MERGE == 'true'. Needs a ruleset that lets only the
           release identity write release-please--* branches.
         type: boolean
@@ -96,12 +97,18 @@ jobs:
       tag_name: ${{ steps.release.outputs.tag_name }}
       version: ${{ steps.release.outputs.version }}
       pr_number: ${{ steps.update.outputs.number }}
-      auto_merge_armed: ${{ steps.arm.outputs.armed == 'true' }}
+      auto_merge_armed: ${{ steps.state.outputs.armed == 'true' }}
+    defaults:
+      run:
+        # An explicit bash shell adds pipefail, so a failed API call in a pipeline
+        # fails the step instead of passing an empty result on.
+        shell: bash
     env:
       PENDING_LABEL: 'autorelease: pending'
     steps:
       # Every attempt, re-runs included: Release Please reads the live default
-      # branch, so only the run for its tip may write. A later push's run takes over.
+      # branch, so only the run for its tip may write. Checked again right before
+      # each write; a later push's run takes over.
       - name: Require a push to the current default branch
         id: base
         env:
@@ -113,31 +120,40 @@ jobs:
             echo "::error::Call this workflow only from a push to $base (got $EVENT on $GITHUB_REF)"
             exit 1
           fi
-          tip=$(gh api "repos/$GITHUB_REPOSITORY/commits/heads/$base" --jq .sha)
+          tip=$(gh api "repos/$GITHUB_REPOSITORY/commits/${GITHUB_REF#refs/}" --jq .sha)
           [ "$tip" = "$GITHUB_SHA" ] || { echo "::error::$base moved to $tip; the run for that commit releases"; exit 1; }
           echo "branch=$base" >> "$GITHUB_OUTPUT"
 
       # Checks the root package's effective settings (package keys override the
-      # top level), because outputs, branch names and the tag run depend on them.
+      # top level), because outputs, branch names, labels and the tag run depend
+      # on them.
       - name: Check the Release Please config
+        id: config
         env:
           GH_TOKEN: ${{ github.token }}
           CONFIG: ${{ inputs.config-file }}
           TAG_RUN: ${{ inputs.tag-run }}
+          BASE: ${{ steps.base.outputs.branch }}
         run: |
-          config=$(gh api -X GET "repos/$GITHUB_REPOSITORY/contents/$CONFIG" -f ref="$GITHUB_SHA" -H "Accept: application/vnd.github.raw")
+          path=$(jq -rn --arg p "$CONFIG" '$p | split("/") | map(@uri) | join("/")')
+          config=$(gh api -X GET "repos/$GITHUB_REPOSITORY/contents/$path" -f ref="$GITHUB_SHA" -H "Accept: application/vnd.github.raw")
           jq -e '.packages | keys == ["."]' <<< "$config" > /dev/null \
             || { echo "::error::$CONFIG must define exactly one package, \".\""; exit 1; }
-          if [ "$TAG_RUN" = true ]; then
-            problems=$(jq -r '(del(.packages) + .packages["."]) as $c
-              | [ (if $c.draft != true then "draft must be true" else empty end),
-                  (if $c["force-tag-creation"] != true then "force-tag-creation must be true" else empty end),
-                  (if $c["include-component-in-tag"] != false then "include-component-in-tag must be false" else empty end),
-                  (if $c["include-v-in-tag"] == false then "include-v-in-tag must not be false" else empty end),
-                  (if $c["skip-github-release"] == true then "skip-github-release must not be true" else empty end) ]
-              | join("; ")' <<< "$config")
-            [ -z "$problems" ] || { echo "::error::$CONFIG (root package, effective): $problems. A tag run needs a draft release and a vX.Y.Z tag; pass tag-run: false otherwise"; exit 1; }
-          fi
+          problems=$(jq -r --argjson tagrun "$TAG_RUN" '(del(.packages) + .packages["."]) as $c
+            | [ (if ($c | has("label") or has("release-label") or has("snapshot-label")) then "custom labels are not supported" else empty end),
+                (if $tagrun and $c.draft != true then "draft must be true" else empty end),
+                (if $tagrun and $c["force-tag-creation"] != true then "force-tag-creation must be true" else empty end),
+                (if $tagrun and $c["include-component-in-tag"] != false then "include-component-in-tag must be false" else empty end),
+                (if $tagrun and $c["include-v-in-tag"] == false then "include-v-in-tag must not be false" else empty end),
+                (if $tagrun and $c["skip-github-release"] == true then "skip-github-release must not be true" else empty end) ]
+            | join("; ")' <<< "$config")
+          [ -z "$problems" ] || { echo "::error::$CONFIG (root package, effective): $problems. A tag run needs a draft release and a vX.Y.Z tag; pass tag-run: false otherwise"; exit 1; }
+          # The release branch: with the root package's package-name as its
+          # component, or without one.
+          name=$(jq -r '(del(.packages) + .packages["."])["package-name"] // empty' <<< "$config")
+          branches="release-please--branches--$BASE"
+          [ -n "$name" ] && branches="$branches release-please--branches--$BASE--components--$name"
+          echo "branches=$branches" >> "$GITHUB_OUTPUT"
 
       - id: app-token
         if: inputs.identity == 'app'
@@ -173,24 +189,42 @@ jobs:
           esac
           echo "login=$login" >> "$GITHUB_OUTPUT"
 
-      # Release Please force-pushes and edits any open PR carrying its pending label
-      # from its branch, so check them before it runs: every one must be the release
-      # identity's, from this repository's release branch into the default branch.
-      # Close any other (for example one left by a previous identity) to continue.
-      - name: Check open release PRs before writing
+      # Release Please force-pushes its branch, edits the open PR from it, and tags
+      # merged PRs still labeled pending. Before it runs with write access, every
+      # such PR must be the release identity's, from this repository's release
+      # branch, into the default branch. Any other stops the run until a person
+      # closes it (open) or relabels it (merged).
+      - name: Check release PRs before writing
         env:
           GH_TOKEN: ${{ github.token }}
           BASE: ${{ steps.base.outputs.branch }}
           AUTHOR: ${{ steps.identity.outputs.login }}
+          BRANCHES: ${{ steps.config.outputs.branches }}
         run: |
-          bad=$(gh api -X GET "repos/$GITHUB_REPOSITORY/issues" -f state=open -f labels="$PENDING_LABEL" -f per_page=100 \
-            --jq '.[] | select(.pull_request) | .number' | while read -r n; do
-              gh api "repos/$GITHUB_REPOSITORY/pulls/$n" | jq -r --arg repo "$GITHUB_REPOSITORY" --arg base "$BASE" --arg author "$AUTHOR" '
-                (.head.ref == "release-please--branches--\($base)" or (.head.ref | startswith("release-please--branches--\($base)--components--"))) as $branch
-                | if .head.repo.full_name != $repo or .base.ref != $base or ($branch | not) or .user.login != $author
-                  then "#\(.number) (\(.user.login), \(.head.repo.full_name // "deleted"):\(.head.ref) -> \(.base.ref))" else empty end'
-            done)
-          [ -z "$bad" ] || { echo "::error::Open PRs labeled '$PENDING_LABEL' that the release identity $AUTHOR did not open from this repository's release branch: $bad. Close them or remove the label."; exit 1; }
+          repo=$GITHUB_REPOSITORY
+          # shellcheck disable=SC2016  # a jq program, expanded by jq
+          judge='
+            ($branches | split(" ")) as $ok
+            | select((.head.ref | startswith("release-please--")) or ([.labels[].name] | index($label)))
+            | if .head.repo.full_name != $repo or .base.ref != $base or (.head.ref | IN($ok[]) | not) or .user.login != $author
+              then "#\(.number) (\(.user.login), \(.head.repo.full_name // "deleted"):\(.head.ref) -> \(.base.ref))" else empty end'
+          open_prs=$(gh api --paginate -X GET "repos/$repo/pulls" -f state=open -f per_page=100 --jq '.[]')
+          bad=$(jq -r --arg repo "$repo" --arg base "$BASE" --arg author "$AUTHOR" --arg label "$PENDING_LABEL" --arg branches "$BRANCHES" "$judge" <<< "$open_prs")
+          merged=$(gh api --paginate -X GET "repos/$repo/issues" -f state=closed -f labels="$PENDING_LABEL" -f per_page=100 \
+            --jq '.[] | select(.pull_request.merged_at) | .number')
+          for n in $merged; do
+            pr=$(gh api "repos/$repo/pulls/$n")
+            item=$(jq -r --arg repo "$repo" --arg base "$BASE" --arg author "$AUTHOR" --arg label "$PENDING_LABEL" --arg branches "$BRANCHES" "$judge" <<< "$pr")
+            if [ -n "$item" ]; then bad="${bad:+$bad }$item"; fi
+          done
+          [ -z "$bad" ] || { echo "::error::Release PRs not opened by $AUTHOR from $BRANCHES into $BASE: $bad"; exit 1; }
+
+      - name: Recheck the default branch before Release Please
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tip=$(gh api "repos/$GITHUB_REPOSITORY/commits/${GITHUB_REF#refs/}" --jq .sha)
+          [ "$tip" = "$GITHUB_SHA" ] || { echo "::error::The default branch moved to $tip; the run for that commit releases"; exit 1; }
 
       - id: release
         uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a # v5.0.2
@@ -200,10 +234,10 @@ jobs:
           manifest-file: ${{ inputs.manifest-file }}
 
       # Runs even when this push also created a release: one invocation can release
-      # and open the next release PR. The PR (reported by Release Please, or else
-      # the one open labeled release PR) is checked again, then brought up to date
-      # as the release identity so its PR events start every check. The head it
-      # ends on is the only one auto-merge may merge.
+      # and open the next release PR. Only the PR Release Please reported in this
+      # run (its current calculation) is touched. It is checked again, then brought
+      # up to date as the release identity so its PR events start every check. The
+      # head it ends on is the only one auto-merge may merge.
       - name: Validate the release PR and bring it up to date
         id: update
         env:
@@ -212,24 +246,17 @@ jobs:
           CREATED_PR: ${{ steps.release.outputs.pr }}
           BASE: ${{ steps.base.outputs.branch }}
           AUTHOR: ${{ steps.identity.outputs.login }}
+          BRANCHES: ${{ steps.config.outputs.branches }}
         run: |
           repo=$GITHUB_REPOSITORY
           number=$(jq -r 'select(type == "object") | .number // empty' <<< "${CREATED_PR:-null}")
-          if [ -z "$number" ]; then
-            numbers=$(gh api -X GET "repos/$repo/issues" -f state=open -f labels="$PENDING_LABEL" -f per_page=100 \
-              --jq '[.[] | select(.pull_request) | .number] | join(" ")')
-            case $(wc -w <<< "$numbers") in
-              0) echo "No open release PR"; exit 0 ;;
-              1) number=$numbers ;;
-              *) echo "::error::Several open release PRs: $numbers"; exit 1 ;;
-            esac
-          fi
+          [ -z "$number" ] && { echo "Release Please reported no release PR"; exit 0; }
           pr=$(gh api "repos/$repo/pulls/$number")
-          problem=$(jq -r --arg repo "$repo" --arg base "$BASE" --arg author "$AUTHOR" --arg label "$PENDING_LABEL" '
+          problem=$(jq -r --arg repo "$repo" --arg base "$BASE" --arg author "$AUTHOR" --arg label "$PENDING_LABEL" --arg branches "$BRANCHES" '
             if .state != "open" then "is not open"
             elif .head.repo.full_name != $repo then "comes from \(.head.repo.full_name // "a deleted repository")"
             elif .base.ref != $base then "targets \(.base.ref)"
-            elif (.head.ref == "release-please--branches--\($base)" or (.head.ref | startswith("release-please--branches--\($base)--components--")) | not) then "comes from branch \(.head.ref)"
+            elif (.head.ref | IN($branches | split(" ") | .[]) | not) then "comes from branch \(.head.ref)"
             elif .user.login != $author then "was opened by \(.user.login), not \($author)"
             elif ([.labels[].name] | index($label) | not) then "lacks the label \($label)"
             else empty end' <<< "$pr")
@@ -242,6 +269,12 @@ jobs:
           ahead=$(gh api "repos/$repo/compare/$head...$GITHUB_SHA" --jq .ahead_by)
           [[ "$ahead" =~ ^[0-9]+$ ]] || { echo "::error::Unexpected comparison result: $ahead"; exit 1; }
           if [ "$ahead" -gt 0 ]; then
+            tip=$(gh api "repos/$repo/commits/${GITHUB_REF#refs/}" --jq .sha)
+            [ "$tip" = "$GITHUB_SHA" ] || { echo "The default branch moved to $tip; that run updates the release PR"; exit 0; }
+            # Auto-merge must not carry over to a head nobody validated.
+            if [ "$(jq -r '.auto_merge != null' <<< "$pr")" = true ]; then
+              GH_TOKEN=$PR_TOKEN gh pr merge "$number" --repo "$repo" --disable-auto
+            fi
             GH_TOKEN=$PR_TOKEN gh api -X PUT "repos/$repo/pulls/$number/update-branch" -f expected_head_sha="$head" --silent
             # The update is asynchronous. Accept only the merge of this head and this
             # commit, so auto-merge never arms an old or foreign head.
@@ -265,10 +298,8 @@ jobs:
 
       # Opt-in (auto-merge input): the release PR merges itself, as the release
       # identity, once its required checks pass, and only at the head validated
-      # above. A writer's later push would keep auto-merge armed, so a ruleset must
-      # let only the release identity write release-please--branches--* branches.
-      # Arming also on pushes that leave the PR unchanged lets a failed attempt
-      # recover.
+      # above. Only the release identity may push to an armed PR afterwards, so a
+      # ruleset must let only it write the release branch.
       - name: Arm auto-merge on the release PR
         id: arm
         if: inputs.auto-merge && steps.update.outputs.head != ''
@@ -278,25 +309,37 @@ jobs:
           GH_TOKEN: ${{ steps.app-token.outputs.token || secrets.RELEASE_PLEASE_TOKEN }}
           NUMBER: ${{ steps.update.outputs.number }}
           HEAD: ${{ steps.update.outputs.head }}
-          BASE: ${{ steps.base.outputs.branch }}
         run: |
           repo=$GITHUB_REPOSITORY
-          # A later push owns the release PR from here on.
-          tip=$(gh api "repos/$repo/commits/heads/$BASE" --jq .sha)
-          [ "$tip" = "$GITHUB_SHA" ] || { echo "$BASE moved to $tip; that run arms auto-merge"; exit 0; }
+          tip=$(gh api "repos/$repo/commits/${GITHUB_REF#refs/}" --jq .sha)
+          [ "$tip" = "$GITHUB_SHA" ] || { echo "The default branch moved to $tip; that run arms auto-merge"; exit 0; }
           # Use a linear merge method the repository allows.
           method=$(gh api "repos/$repo" --jq 'if .allow_squash_merge then "--squash" elif .allow_rebase_merge then "--rebase" else "" end')
           [ -z "$method" ] && { echo "::warning::Neither squash nor rebase merging is enabled"; exit 0; }
           gh pr merge "$NUMBER" --repo "$repo" --auto --match-head-commit "$HEAD" "$method"
-          state=$(gh api "repos/$repo/pulls/$NUMBER" --jq 'if .merged then "merged" elif .auto_merge then "armed" else "not armed" end')
-          echo "Release PR #$NUMBER: $state"
-          [ "$state" = "not armed" ] && exit 1
-          echo "armed=true" >> "$GITHUB_OUTPUT"
 
-      - name: Report an auto-merge failure
-        if: inputs.auto-merge && steps.arm.outcome == 'failure'
+      - name: Turn off auto-merge when not wanted
+        if: ${{ !inputs.auto-merge && steps.update.outputs.number != '' }}
         env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token || secrets.RELEASE_PLEASE_TOKEN }}
           NUMBER: ${{ steps.update.outputs.number }}
         run: |
-          echo "::warning::Could not arm auto-merge on release PR #$NUMBER; the next push retries"
-          echo "Auto-merge was not armed on release PR #$NUMBER; the next push to the default branch retries." >> "$GITHUB_STEP_SUMMARY"
+          if [ "$(gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER" --jq '.auto_merge != null')" = true ]; then
+            gh pr merge "$NUMBER" --repo "$GITHUB_REPOSITORY" --disable-auto
+          fi
+
+      # The output reports the PR's actual state, whatever this run attempted.
+      - name: Report the release PR state
+        id: state
+        if: always() && steps.update.outputs.number != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ steps.update.outputs.number }}
+          WANTED: ${{ inputs.auto-merge }}
+        run: |
+          state=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER" --jq 'if .merged then "merged" elif .auto_merge then "auto-merge armed" else "auto-merge off" end')
+          echo "Release PR #$NUMBER: $state" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$state" = "auto-merge off" ] || echo "armed=true" >> "$GITHUB_OUTPUT"
+          if [ "$WANTED" = true ] && [ "$state" = "auto-merge off" ]; then
+            echo "::warning::Auto-merge is not armed on release PR #$NUMBER; the next push that changes the release PR retries"
+          fi

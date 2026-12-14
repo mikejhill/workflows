@@ -1,8 +1,9 @@
 """Check that every remote `uses:` is pinned to a full commit SHA with a vX.Y.Z comment.
 
-Callers run these pins with their release credential. References are read with a
-YAML parser, so flow mappings and quoted keys are covered; the version comment is
-then required on the line that holds the reference. Docker references are refused.
+Callers run these pins with their release credential. References are found in
+the composed YAML node tree, which keeps every key (no YAML 1.1 boolean folding
+of keys such as `on` or `yes`) and the source line of each `uses:` value; the
+version comment is required on that line. Docker references are refused.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ import yaml
 
 ROOTS = [Path(".github/workflows"), Path("examples")]
 PINNED = re.compile(r"^[A-Za-z0-9_.-]+/[^@\s]+@[0-9a-f]{40}$")
+COMMENT = re.compile(r"#\s+v\d+\.\d+\.\d+\s*$")
 # The caller skeleton's placeholder is the only allowed unpinned reference.
 PLACEHOLDER = (
     Path("examples/release.yml"),
@@ -22,16 +24,20 @@ PLACEHOLDER = (
 )
 
 
-def references(node):
-    if isinstance(node, dict):
-        for key, value in node.items():
-            if key == "uses" and isinstance(value, str):
+def uses_nodes(node):
+    if isinstance(node, yaml.MappingNode):
+        for key, value in node.value:
+            if (
+                isinstance(key, yaml.ScalarNode)
+                and key.value == "uses"
+                and isinstance(value, yaml.ScalarNode)
+            ):
                 yield value
             else:
-                yield from references(value)
-    elif isinstance(node, list):
-        for item in node:
-            yield from references(item)
+                yield from uses_nodes(value)
+    elif isinstance(node, yaml.SequenceNode):
+        for item in node.value:
+            yield from uses_nodes(item)
 
 
 def main() -> int:
@@ -42,26 +48,20 @@ def main() -> int:
     for path in files:
         text = path.read_text(encoding="utf-8")
         lines = text.splitlines()
-        for ref in references(yaml.safe_load(text)):
+        for node in uses_nodes(yaml.compose(text)):
+            ref, line = node.value, node.start_mark.line + 1
             if ref.startswith("./") or (path, ref) == PLACEHOLDER:
                 continue
-            comment = re.compile(
-                re.escape(ref) + r"""["']?\s*[}\]]?\s*,?\s*#\s+v\d+\.\d+\.\d+\s*$"""
-            )
-            where = [i for i, line in enumerate(lines, 1) if ref in line]
-            line = where[0] if where else 1
             if not PINNED.match(ref):
                 errors.append(
                     f"::error file={path},line={line}::not pinned to owner/repo@<40-hex SHA>: {ref}"
                 )
-            elif bad := [i for i in where if not comment.search(lines[i - 1])] or (
-                [] if where else [1]
+            elif node.end_mark.line != node.start_mark.line or not COMMENT.search(
+                lines[node.end_mark.line]
             ):
-                line = bad[0]
                 errors.append(
-                    f"::error file={path},line={line}::missing '# vX.Y.Z' comment on the reference: {ref}"
+                    f"::error file={path},line={line}::missing '# vX.Y.Z' comment after the reference: {ref}"
                 )
-    errors = list(dict.fromkeys(errors))
     print("\n".join(errors) or f"{len(files)} files: every remote reference is pinned")
     return 1 if errors else 0
 

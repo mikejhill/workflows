@@ -35,7 +35,7 @@ A caller skeleton, with placeholders for the tag-run jobs it keeps, is in [`exam
 | --- | --- | --- |
 | `identity` | `app` | `app` (release App) or `pat` (`RELEASE_PLEASE_TOKEN`). A missing credential fails the run; there is no `GITHUB_TOKEN` fallback |
 | `app-client-id` | `''` | The release App's client ID, from the repository variable `RELEASE_APP_CLIENT_ID` |
-| `auto-merge` | `false` | Arm auto-merge on the release PR at the head this run validated |
+| `auto-merge` | `false` | Arm auto-merge on the release PR at the head this run validated; `false` turns off auto-merge left on it |
 | `tag-run` | `true` | The caller builds and publishes from the tag's own run, so the root package's effective config (package keys override top-level ones) must set `"draft": true`, `"force-tag-creation": true` and `"include-component-in-tag": false`, and must not set `"include-v-in-tag": false` or `"skip-github-release": true`. `false` where the tag is the whole release |
 | `environment` | `main` | Caller environment holding the credential |
 | `config-file` | `release-please-config.json` | Release Please config |
@@ -44,7 +44,7 @@ A caller skeleton, with placeholders for the tag-run jobs it keeps, is in [`exam
 | Secret | When |
 | --- | --- |
 | `RELEASE_APP_PRIVATE_KEY` | `identity: app`; stored in the caller's environment, passed by name (not `secrets: inherit`) |
-| `RELEASE_PLEASE_TOKEN` | `identity: pat`; a fine-grained PAT scoped to the repository (Contents, Pull requests, Issues: read and write), stored and passed the same way |
+| `RELEASE_PLEASE_TOKEN` | `identity: pat`; a fine-grained PAT scoped to the repository (Contents, Pull requests, Issues: read and write), stored and passed the same way. The PAT acts as its user, so the tag and release-branch rulesets must let that user's repository role through instead of an App |
 
 | Output | Value |
 | --- | --- |
@@ -65,7 +65,9 @@ With a PAT:
 
 The config must define exactly one package, `"."` (the run fails otherwise): Release Please prefixes outputs of other packages and names their branches differently.
 
-**Trust boundary.** Release Please force-updates any open PR labeled `autorelease: pending` from its branch, so before it runs, every such PR must be the release identity's, from this repository's `release-please--branches--<default branch>[--components--<name>]`, into the default branch; otherwise the run fails until that PR is closed or unlabeled. Only people with triage access can label PRs. After Release Please, the release PR is checked again (including the label), brought up to date as the release identity, and armed only at the head the run validated: the previous head merged with the pushed commit. The run writes only while the pushed commit is the default branch's tip. A failed arming is retried on the next push.
+**Trust boundary.** Release Please force-pushes its branch, edits the open PR from it, and tags merged PRs still labeled `autorelease: pending`. So before it runs with write access, every open PR from a `release-please--*` branch or labeled pending, and every merged PR still labeled pending, must be the release identity's, from this repository's release branch (`release-please--branches--<default branch>`, or with `--components--<package-name>` when the root package sets `package-name`), into the default branch. Otherwise the run fails until a person closes (open) or relabels (merged) that PR. Custom `label`/`release-label`/`snapshot-label` settings are refused.
+
+Only the PR Release Please reports in this run is touched: it is checked again, brought up to date as the release identity (auto-merge is turned off first, so it never carries over to an unvalidated head), and armed only at the head the run validated, the previous head merged with the pushed commit. A push that leaves the release PR unchanged does not re-arm it; a failed arming is retried by the next push that changes the release PR. With `auto-merge: false`, auto-merge left on the release PR is turned off. Every write happens only while the pushed commit is the default branch's tip.
 
 ### Caller repository setup
 
@@ -84,6 +86,7 @@ The config must define exactly one package, `"."` (the run fails otherwise): Rel
   ```
 
 - **Environment** `main`, deployment branches limited to the default branch, holding `RELEASE_APP_PRIVATE_KEY`. The called job declares the environment, so the caller's environment secret resolves there; a caller job cannot declare it.
+- **Default branch and package name** without `/`: ruleset patterns' `*` does not match it.
 - **Variables** `RELEASE_APP_CLIENT_ID`, and `RELEASE_AUTO_MERGE=true` where release PRs merge themselves.
 - **Release App** installed on the repository (Contents, Pull requests, Issues: read and write).
 - **Actions policy**: if the repository allows only selected actions, allow `mikejhill/workflows/.github/workflows/*`, `googleapis/release-please-action@*` and `actions/create-github-app-token@*`. If it limits which actors may run privileged workflows, allow the release App.
