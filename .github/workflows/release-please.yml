@@ -143,32 +143,39 @@ jobs:
           config=$(gh api -X GET "repos/$GITHUB_REPOSITORY/contents/$path" -f ref="$GITHUB_SHA" -H "Accept: application/vnd.github.raw")
           jq -e '.packages | keys == ["."]' <<< "$config" > /dev/null \
             || { echo "::error::$CONFIG must define exactly one package, \".\""; exit 1; }
-          problems=$(jq -r --argjson tagrun "$TAG_RUN" --argjson automerge "$AUTO_MERGE" '(del(.packages) + .packages["."]) as $c
+          problems=$(jq -r --argjson tagrun "$TAG_RUN" --argjson automerge "$AUTO_MERGE" '. as $top | (del(.packages) + .packages["."]) as $c
             | [ (if ($c | has("label") or has("release-label") or has("snapshot-label")) then "custom labels are not supported" else empty end),
                 # A grouped release PR or a Java snapshot PR uses another branch name.
                 (if $c["separate-pull-requests"] == false then "separate-pull-requests must not be false" else empty end),
+                (if ($c.plugins // []) != [] then "plugins are not supported" else empty end),
+                (if $c["release-type"] == "java-yoshi-mono-repo" then "release-type java-yoshi-mono-repo is not supported" else empty end),
                 (if ($c["release-type"] // "" | test("^(java|maven)")) and $c["skip-snapshot"] != true then "skip-snapshot must be true for Java release types" else empty end),
                 # Auto-merge re-arms only a PR Release Please updated in this run, so it
-                # must update the PR on every push.
-                (if $automerge and $c["always-update"] != true then "always-update must be true with auto-merge" else empty end),
+                # must update the PR on every push. Release Please reads this key only
+                # at the top level.
+                (if $automerge and $top["always-update"] != true then "top-level always-update must be true with auto-merge" else empty end),
+                # Every release creates its tag.
+                (if $c["skip-github-release"] == true then "skip-github-release must not be true" else empty end),
+                (if $c.draft == true and $c["force-tag-creation"] != true then "force-tag-creation must be true with draft" else empty end),
                 (if $tagrun and $c.draft != true then "draft must be true" else empty end),
                 (if $tagrun and $c["force-tag-creation"] != true then "force-tag-creation must be true" else empty end),
                 (if $tagrun and $c["include-component-in-tag"] != false then "include-component-in-tag must be false" else empty end),
                 (if $tagrun and $c["include-v-in-tag"] == false then "include-v-in-tag must not be false" else empty end),
-                (if $tagrun and $c["skip-github-release"] == true then "skip-github-release must not be true" else empty end) ]
+                empty ]
             | join("; ")' <<< "$config")
           [ -z "$problems" ] || { echo "::error::$CONFIG (root package, effective): $problems. A tag run needs a draft release and a vX.Y.Z tag; pass tag-run: false otherwise"; exit 1; }
           # The one release branch. Release Please names it after the component: an
-          # explicit component, else the package name (npm scope dropped). Strategies
-          # can also read the name from package metadata, which this check cannot
-          # see, so the config must state one.
+          # explicit component, else the package name (Node drops an npm scope).
+          # Strategies can also read the name from package metadata, which this
+          # check cannot see, so the config must state one.
           component=$(jq -r '(del(.packages) + .packages["."]) as $c
             | if ($c | has("component")) then $c.component
-              elif ($c["package-name"] // "") != "" then $c["package-name"] | sub("^@[^/]+/"; "")
-              else "" end' <<< "$config")
+              elif ($c["package-name"] // "") == "" then ""
+              elif $c["release-type"] == "node" then $c["package-name"] | sub("^@[\\w-]+/"; "")
+              else $c["package-name"] end' <<< "$config")
           [ -n "$component" ] || { echo "::error::$CONFIG must set package-name (or component) on the root package"; exit 1; }
           branch="release-please--branches--$BASE--components--$component"
-          [[ "$branch" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "::error::Release branch $branch: default branch and component may use only letters, digits, '.', '_' and '-'"; exit 1; }
+          [[ "$branch" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "::error::Release branch $branch: default branch and component may use only letters, digits, '.', '_' and '-'; set component on the root package"; exit 1; }
           echo "branch=$branch" >> "$GITHUB_OUTPUT"
 
       - id: app-token
@@ -225,7 +232,9 @@ jobs:
           judge='
             select((.head.repo.full_name == $repo and (.head.ref | startswith("release-please--")))
                    or ([.labels[].name] | index($pending) or index($snooze) or index($snapshot)))
+            # An open release PR without its label would be reused under a stale title.
             | if .head.repo.full_name != $repo or .base.ref != $base or .head.ref != $branch or .user.login != $author
+                 or (.state == "open" and ([.labels[].name] | index($pending) | not))
               then "#\(.number) (\(.user.login), \(.head.repo.full_name // "deleted"):\(.head.ref) -> \(.base.ref))" else empty end'
           args=(--arg repo "$repo" --arg base "$BASE" --arg author "$AUTHOR" --arg branch "$BRANCH"
                 --arg pending "$PENDING_LABEL" --arg snooze "$SNOOZE_LABEL" --arg snapshot "$SNAPSHOT_LABEL")
