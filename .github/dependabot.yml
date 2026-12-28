@@ -20,5 +20,8 @@ updates:
       interval: weekly
     commit-message:
       prefix: chore
+    groups:
+      ci-tools:
+        patterns: ["*"]
     cooldown:
       default-days: 7
