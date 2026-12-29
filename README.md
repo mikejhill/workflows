@@ -111,7 +111,7 @@ Copy [`examples/security.yml`](examples/security.yml) to `.github/workflows/secu
 | Job | Fails when | Skipped |
 | --- | --- | --- |
 | Dependency review | The PR adds a runtime or development dependency with a vulnerability at or above `fail-on-severity`, or with a license outside `allow-licenses` | Outside pull requests and merge queues, and in private repositories (needs a paid plan) |
-| Workflow scan (zizmor) | A finding at or above `workflow-severity` in the workflows, composite actions, or `dependabot.yml`, or a file it cannot parse | Never |
+| Workflow scan (zizmor) | A finding at or above `workflow-severity` in the workflows, composite actions, `dependabot.yml`, or pre-commit files, or a file it cannot parse | Never |
 | `pass` | Either job failed, was cancelled, or was skipped where it should run | Never |
 
 | Input | Default | Meaning |
