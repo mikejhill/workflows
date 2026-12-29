@@ -41,8 +41,8 @@ permissions: {}
 jobs:
   dependencies:
     name: Dependency review
-    # Needs a PR to compare, and a paid plan in a private repository.
-    if: github.event_name == 'pull_request' && !github.event.repository.private
+    # Needs a PR or a merge group to compare, and a paid plan in a private repository.
+    if: contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && !github.event.repository.private
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -72,6 +72,8 @@ jobs:
         with:
           advanced-security: false
           annotations: true
+          # Also a committed workflow that .gitignore matches.
+          collect: all
           # A file zizmor cannot parse fails the scan instead of being skipped.
           strict-collection: true
           min-severity: ${{ inputs.workflow-severity }}
@@ -89,7 +91,7 @@ jobs:
         env:
           DEPENDENCIES: ${{ needs.dependencies.result }}
           WORKFLOWS: ${{ needs.workflows.result }}
-          REVIEWED: ${{ github.event_name == 'pull_request' && !github.event.repository.private }}
+          REVIEWED: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && !github.event.repository.private }}
         run: |
           echo "dependency review: $DEPENDENCIES; workflow scan: $WORKFLOWS"
           [ "$WORKFLOWS" = success ]

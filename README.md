@@ -110,7 +110,7 @@ Copy [`examples/security.yml`](examples/security.yml) to `.github/workflows/secu
 
 | Job | Fails when | Skipped |
 | --- | --- | --- |
-| Dependency review | The PR adds a runtime or development dependency with a vulnerability at or above `fail-on-severity`, or with a license outside `allow-licenses` | Outside pull requests, and in private repositories (needs a paid plan) |
+| Dependency review | The PR adds a runtime or development dependency with a vulnerability at or above `fail-on-severity`, or with a license outside `allow-licenses` | Outside pull requests and merge queues, and in private repositories (needs a paid plan) |
 | Workflow scan (zizmor) | A finding at or above `workflow-severity` in the workflows, composite actions, or `dependabot.yml`, or a file it cannot parse | Never |
 | `pass` | Either job failed, was cancelled, or was skipped where it should run | Never |
 
@@ -119,9 +119,9 @@ Copy [`examples/security.yml`](examples/security.yml) to `.github/workflows/secu
 | `fail-on-severity` | `moderate` | Lowest severity that blocks: `low`, `moderate`, `high`, `critical` |
 | `allow-ghsas` | `''` | Advisory IDs to accept, comma-separated. Write the reason and an expiry date beside them |
 | `workflow-severity` | `medium` | Lowest zizmor severity that blocks: `informational`, `low`, `medium`, `high`. Lower findings are often style |
-| `allow-licenses` | `''` | SPDX licenses a new dependency may have, comma-separated. Empty turns the license check off |
+| `allow-licenses` | `''` | SPDX licenses a new dependency may have, comma-separated. A dependency whose license GitHub cannot detect is listed but does not fail. Empty turns the license check off |
 
-Accept a zizmor finding with an inline `# zizmor: ignore[rule]` comment and its reason. The dependency graph must be on, which it is by default in public repositories. If the repository allows only selected actions, allow `mikejhill/workflows/.github/workflows/*`, `zizmorcore/zizmor-action@*`, and the actions GitHub owns (`actions/checkout`, `actions/dependency-review-action`, and `github/codeql-action/upload-sarif`, which the zizmor action references).
+Accept a zizmor finding with an inline `# zizmor: ignore[rule]` comment and its reason. The dependency graph must be on, which it is by default in public repositories. A repository that submits its own dependency snapshots needs its own review job that runs after the submission: this one does not wait for them. If the repository allows only selected actions, allow `mikejhill/workflows/.github/workflows/*`, `zizmorcore/zizmor-action@*`, and the actions GitHub owns (`actions/checkout`, `actions/dependency-review-action`, and `github/codeql-action/upload-sarif`, which the zizmor action references).
 
 ## Versioning
 
