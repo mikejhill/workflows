@@ -1,0 +1,99 @@
+name: Security
+
+# Reusable: the security checks every pull request passes. Dependency review
+# blocks a dependency change that adds a known vulnerability. zizmor blocks
+# unsafe workflow code. zizmor scans every workflow, not only the PR's changes, so
+# clean up its findings before requiring the check.
+#
+# Read-only on purpose: it takes no secret and writes nothing, so a PR from a
+# fork or from Dependabot runs it in full. Require the check `security / pass`
+# (with the caller's job named `security`).
+on:
+  workflow_call:
+    inputs:
+      fail-on-severity:
+        description: >-
+          Lowest severity of a newly added vulnerability that blocks the PR:
+          low, moderate, high or critical.
+        type: string
+        default: moderate
+      allow-ghsas:
+        description: >-
+          Comma-separated advisory IDs to accept. Give the reason and an expiry
+          date in a comment in the caller.
+        type: string
+        default: ''
+      workflow-severity:
+        description: >-
+          Lowest severity of a zizmor finding that blocks: informational, low,
+          medium or high.
+        type: string
+        default: medium
+      allow-licenses:
+        description: >-
+          Comma-separated SPDX licenses a new dependency may have. Empty turns
+          the license check off.
+        type: string
+        default: ''
+
+permissions: {}
+
+jobs:
+  dependencies:
+    name: Dependency review
+    # Needs a PR or a merge group to compare, and a paid plan in a private repository.
+    if: contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && !github.event.repository.private
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: ${{ inputs.fail-on-severity }}
+          fail-on-scopes: runtime, development, unknown
+          allow-ghsas: ${{ inputs.allow-ghsas }}
+          allow-licenses: ${{ inputs.allow-licenses }}
+          license-check: ${{ inputs.allow-licenses != '' }}
+          show-patched-versions: true
+
+  workflows:
+    name: Workflow scan (zizmor)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The zizmor version comes with the pinned action, so it changes only by PR.
+      - uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          advanced-security: false
+          annotations: true
+          # Also a committed workflow that .gitignore matches.
+          collect: all
+          # A file zizmor cannot parse fails the scan instead of being skipped.
+          strict-collection: true
+          min-severity: ${{ inputs.workflow-severity }}
+
+  # The one required check.
+  pass:
+    name: pass
+    if: always()
+    needs: [dependencies, workflows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Every scan passed
+        env:
+          DEPENDENCIES: ${{ needs.dependencies.result }}
+          WORKFLOWS: ${{ needs.workflows.result }}
+          REVIEWED: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && !github.event.repository.private }}
+        run: |
+          echo "dependency review: $DEPENDENCIES; workflow scan: $WORKFLOWS"
+          [ "$WORKFLOWS" = success ]
+          # Dependency review may be skipped only where it cannot run.
+          [ "$DEPENDENCIES" = success ] || { [ "$REVIEWED" = false ] && [ "$DEPENDENCIES" = skipped ]; }

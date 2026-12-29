@@ -5,6 +5,7 @@ Shared GitHub Actions reusable workflows for mikejhill repositories.
 | Workflow | Purpose |
 | --- | --- |
 | [`release-please.yml`](.github/workflows/release-please.yml) | Version and changelog: runs Release Please as the release identity, keeps the release PR current, optionally arms auto-merge |
+| [`security.yml`](.github/workflows/security.yml) | Security checks on every pull request: dependency review and a workflow scan (zizmor), behind one required check |
 
 ## release-please.yml
 
@@ -100,6 +101,27 @@ Only the PR Release Please reports in this run is updated and armed: it is check
 
 - **Build, attest and publish** stay in each caller's tag run: they are per-ecosystem, and PyPI trusted publishing binds to the caller's own workflow file.
 - **Dependabot auto-merge** stays a per-repository workflow by design.
+
+## security.yml
+
+Blocks a pull request that adds a dependency with a known vulnerability, and any pull request while the repository has unsafe workflow code. Dependency review looks only at what the PR changes, so existing Dependabot alerts never block it. zizmor scans every workflow file: fix or accept its findings before you require the check. A new advisory against an action in use can also turn it red. It takes no secret and only reads, so PRs from forks and from Dependabot run it in full.
+
+Copy [`examples/security.yml`](examples/security.yml) to `.github/workflows/security.yml`, keep the job name `security`, and require the check `security / pass`.
+
+| Job | Fails when | Skipped |
+| --- | --- | --- |
+| Dependency review | The PR adds a runtime or development dependency with a vulnerability at or above `fail-on-severity`, or with a license outside `allow-licenses` | Outside pull requests and merge queues, and in private repositories (needs a paid plan) |
+| Workflow scan (zizmor) | A finding at or above `workflow-severity` in the workflows, composite actions, `dependabot.yml`, or pre-commit files, or a file it cannot parse | Never |
+| `pass` | Either job failed, was cancelled, or was skipped where it should run | Never |
+
+| Input | Default | Meaning |
+| --- | --- | --- |
+| `fail-on-severity` | `moderate` | Lowest severity that blocks: `low`, `moderate`, `high`, `critical` |
+| `allow-ghsas` | `''` | Advisory IDs to accept, comma-separated. Write the reason and an expiry date beside them |
+| `workflow-severity` | `medium` | Lowest zizmor severity that blocks: `informational`, `low`, `medium`, `high`. Lower findings are often style |
+| `allow-licenses` | `''` | SPDX licenses a new dependency may have, comma-separated. A dependency whose license GitHub cannot detect is listed but does not fail. Empty turns the license check off |
+
+Accept a zizmor finding with an inline `# zizmor: ignore[rule]` comment and its reason. The dependency graph must be on, which it is by default in public repositories. A repository that submits its own dependency snapshots needs its own review job that runs after the submission: this one does not wait for them. If the repository allows only selected actions, allow `mikejhill/workflows/.github/workflows/*`, `zizmorcore/zizmor-action@*`, and the actions GitHub owns (`actions/checkout`, `actions/dependency-review-action`, and `github/codeql-action/upload-sarif`, which the zizmor action references).
 
 ## Versioning
 
