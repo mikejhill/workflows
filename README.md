@@ -104,14 +104,14 @@ Only the PR Release Please reports in this run is updated and armed: it is check
 
 ## security.yml
 
-Blocks a pull request that adds a dependency with a known vulnerability, or unsafe workflow code. Alerts that already exist never block an unrelated PR; Dependabot handles those. It takes no secret and only reads, so PRs from forks and from Dependabot run it in full.
+Blocks a pull request that adds a dependency with a known vulnerability, and any pull request while the repository has unsafe workflow code. Dependency review looks only at what the PR changes, so existing Dependabot alerts never block it. zizmor scans every workflow file: fix or accept its findings before you require the check. A new advisory against an action in use can also turn it red. It takes no secret and only reads, so PRs from forks and from Dependabot run it in full.
 
 Copy [`examples/security.yml`](examples/security.yml) to `.github/workflows/security.yml`, keep the job name `security`, and require the check `security / pass`.
 
 | Job | Fails when | Skipped |
 | --- | --- | --- |
 | Dependency review | The PR adds a runtime or development dependency with a vulnerability at or above `fail-on-severity`, or with a license outside `allow-licenses` | Outside pull requests, and in private repositories (needs a paid plan) |
-| Workflow scan (zizmor) | A finding at or above `workflow-severity` in the workflows, composite actions, or `dependabot.yml` | Never |
+| Workflow scan (zizmor) | A finding at or above `workflow-severity` in the workflows, composite actions, or `dependabot.yml`, or a file it cannot parse | Never |
 | `pass` | Either job failed, was cancelled, or was skipped where it should run | Never |
 
 | Input | Default | Meaning |
@@ -121,7 +121,7 @@ Copy [`examples/security.yml`](examples/security.yml) to `.github/workflows/secu
 | `workflow-severity` | `medium` | Lowest zizmor severity that blocks: `informational`, `low`, `medium`, `high`. Lower findings are often style |
 | `allow-licenses` | `''` | SPDX licenses a new dependency may have, comma-separated. Empty turns the license check off |
 
-Accept a zizmor finding with an inline `# zizmor: ignore[rule]` comment and its reason. The dependency graph must be on, which it is by default in public repositories. If the repository allows only selected actions, allow `mikejhill/workflows/.github/workflows/*`, `actions/dependency-review-action@*`, and `zizmorcore/zizmor-action@*`.
+Accept a zizmor finding with an inline `# zizmor: ignore[rule]` comment and its reason. The dependency graph must be on, which it is by default in public repositories. If the repository allows only selected actions, allow `mikejhill/workflows/.github/workflows/*`, `zizmorcore/zizmor-action@*`, and the actions GitHub owns (`actions/checkout`, `actions/dependency-review-action`, and `github/codeql-action/upload-sarif`, which the zizmor action references).
 
 ## Versioning
 

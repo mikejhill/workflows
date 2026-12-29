@@ -2,7 +2,8 @@ name: Security
 
 # Reusable: the security checks every pull request passes. Dependency review
 # blocks a dependency change that adds a known vulnerability. zizmor blocks
-# unsafe workflow code. Alerts that already exist never block an unrelated PR.
+# unsafe workflow code. zizmor scans every workflow, not only the PR's changes, so
+# clean up its findings before requiring the check.
 #
 # Read-only on purpose: it takes no secret and writes nothing, so a PR from a
 # fork or from Dependabot runs it in full. Require the check `security / pass`
@@ -71,6 +72,8 @@ jobs:
         with:
           advanced-security: false
           annotations: true
+          # A file zizmor cannot parse fails the scan instead of being skipped.
+          strict-collection: true
           min-severity: ${{ inputs.workflow-severity }}
 
   # The one required check.
