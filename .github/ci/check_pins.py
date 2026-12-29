@@ -17,11 +17,17 @@ import yaml
 ROOTS = [Path(".github/workflows"), Path("examples")]
 PINNED = re.compile(r"^[A-Za-z0-9_.-]+/[^@\s]+@[0-9a-f]{40}$")
 COMMENT = re.compile(r"#\s+v\d+\.\d+\.\d+\s*$")
-# The caller skeleton's placeholder is the only allowed unpinned reference.
-PLACEHOLDER = (
-    Path("examples/release.yml"),
-    "mikejhill/workflows/.github/workflows/release-please.yml@<sha>",
-)
+# The caller skeletons' placeholders are the only allowed unpinned references.
+PLACEHOLDERS = {
+    (
+        Path("examples/release.yml"),
+        "mikejhill/workflows/.github/workflows/release-please.yml@<sha>",
+    ),
+    (
+        Path("examples/security.yml"),
+        "mikejhill/workflows/.github/workflows/security.yml@<sha>",
+    ),
+}
 
 
 def uses_nodes(node):
@@ -50,7 +56,7 @@ def main() -> int:
         lines = text.splitlines()
         for node in uses_nodes(yaml.compose(text)):
             ref, line = node.value, node.start_mark.line + 1
-            if ref.startswith("./") or (path, ref) == PLACEHOLDER:
+            if ref.startswith("./") or (path, ref) in PLACEHOLDERS:
                 continue
             if not PINNED.match(ref):
                 errors.append(

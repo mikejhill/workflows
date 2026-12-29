@@ -5,6 +5,7 @@ Shared GitHub Actions reusable workflows for mikejhill repositories.
 | Workflow | Purpose |
 | --- | --- |
 | [`release-please.yml`](.github/workflows/release-please.yml) | Version and changelog: runs Release Please as the release identity, keeps the release PR current, optionally arms auto-merge |
+| [`security.yml`](.github/workflows/security.yml) | Security checks on every pull request: dependency review and a workflow scan (zizmor), behind one required check |
 
 ## release-please.yml
 
@@ -100,6 +101,27 @@ Only the PR Release Please reports in this run is updated and armed: it is check
 
 - **Build, attest and publish** stay in each caller's tag run: they are per-ecosystem, and PyPI trusted publishing binds to the caller's own workflow file.
 - **Dependabot auto-merge** stays a per-repository workflow by design.
+
+## security.yml
+
+Blocks a pull request that adds a dependency with a known vulnerability, or unsafe workflow code. Alerts that already exist never block an unrelated PR; Dependabot handles those. It takes no secret and only reads, so PRs from forks and from Dependabot run it in full.
+
+Copy [`examples/security.yml`](examples/security.yml) to `.github/workflows/security.yml`, keep the job name `security`, and require the check `security / pass`.
+
+| Job | Fails when | Skipped |
+| --- | --- | --- |
+| Dependency review | The PR adds a runtime or development dependency with a vulnerability at or above `fail-on-severity`, or with a license outside `allow-licenses` | Outside pull requests, and in private repositories (needs a paid plan) |
+| Workflow scan (zizmor) | A finding at or above `workflow-severity` in the workflows, composite actions, or `dependabot.yml` | Never |
+| `pass` | Either job failed, was cancelled, or was skipped where it should run | Never |
+
+| Input | Default | Meaning |
+| --- | --- | --- |
+| `fail-on-severity` | `moderate` | Lowest severity that blocks: `low`, `moderate`, `high`, `critical` |
+| `allow-ghsas` | `''` | Advisory IDs to accept, comma-separated. Write the reason and an expiry date beside them |
+| `workflow-severity` | `medium` | Lowest zizmor severity that blocks: `informational`, `low`, `medium`, `high`. Lower findings are often style |
+| `allow-licenses` | `''` | SPDX licenses a new dependency may have, comma-separated. Empty turns the license check off |
+
+Accept a zizmor finding with an inline `# zizmor: ignore[rule]` comment and its reason. The dependency graph must be on, which it is by default in public repositories. If the repository allows only selected actions, allow `mikejhill/workflows/.github/workflows/*`, `actions/dependency-review-action@*`, and `zizmorcore/zizmor-action@*`.
 
 ## Versioning
 
