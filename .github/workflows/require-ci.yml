@@ -33,6 +33,7 @@ jobs:
       - name: Wait for CI on this commit
         env:
           GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           WORKFLOW: ${{ inputs.workflow }}
           WAIT_MINUTES: ${{ inputs.timeout-minutes }}
           POLL_SECONDS: 15
@@ -42,9 +43,15 @@ jobs:
           retry="rerun its failed jobs, or run 'gh workflow run $WORKFLOW --ref $GITHUB_REF_NAME', then rerun this job"
           deadline=$((SECONDS + WAIT_MINUTES * 60))
           while :; do
-            # Pull request runs do not count: they test a merge commit, and may skip jobs.
+            # Only the default branch's own push run counts, or a recovery dispatch on it
+            # or on this run's ref. Another branch or a pull request can hold the same
+            # commit, but its run may skip jobs.
             if runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$WORKFLOW/runs?head_sha=$GITHUB_SHA&per_page=100" \
-              --jq "[.workflow_runs[] | select(.head_sha == \"$GITHUB_SHA\" and (.event == \"push\" or .event == \"workflow_dispatch\")) | {status, conclusion, html_url}]") \
+              --jq '[.workflow_runs[]
+                | select(.head_sha == env.GITHUB_SHA)
+                | select((.event == "push" and .head_branch == env.DEFAULT_BRANCH)
+                    or (.event == "workflow_dispatch" and (.head_branch == env.DEFAULT_BRANCH or .head_branch == env.GITHUB_REF_NAME)))
+                | {status, conclusion, html_url}]') \
               && total=$(jq -e 'length' <<< "$runs"); then
               passed=$(jq -r '[.[] | select(.status == "completed" and .conclusion == "success")][0].html_url // empty' <<< "$runs")
               if [ -n "$passed" ]; then

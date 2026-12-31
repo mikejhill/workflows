@@ -1,7 +1,8 @@
 """Run require-ci.yml's own shell step against a stub `gh` that replays run lists.
 
 Each case is a list of polls; the last poll repeats. Only a completed, successful
-push or dispatch run on the exact commit may pass.
+push run of the default branch, or recovery dispatch on it or on the tag, for the
+exact commit may pass.
 """
 
 from __future__ import annotations
@@ -27,18 +28,23 @@ jq -c "$4" "$STUB_DIR/$n.json"
 """
 
 
-def run(status="completed", conclusion="success", event="push", sha=SHA):
+def run(
+    status="completed", conclusion="success", event="push", sha=SHA, branch="main"
+):
     return {
         "status": status,
         "conclusion": conclusion,
         "event": event,
         "head_sha": sha,
+        "head_branch": branch,
         "html_url": "https://example.test/run",
     }
 
 
 RUNNING = run("in_progress", None)
 FAILED = run(conclusion="failure")
+RECOVERY = run(event="workflow_dispatch", branch="v1.0.0")
+RECOVERING = run("in_progress", None, "workflow_dispatch", branch="v1.0.0")
 
 
 def gate(*polls, wait="1", start="0"):
@@ -59,6 +65,7 @@ def gate(*polls, wait="1", start="0"):
             "GITHUB_REPOSITORY": "o/r",
             "GITHUB_SHA": SHA,
             "GITHUB_REF_NAME": "v1.0.0",
+            "DEFAULT_BRANCH": "main",
             "GITHUB_STEP_SUMMARY": str(root / "summary"),
             "WORKFLOW": "ci.yml",
             "WAIT_MINUTES": wait,
@@ -99,10 +106,27 @@ class RequireCi(unittest.TestCase):
         self.fails("did not pass", [RUNNING], [FAILED])
 
     def test_recovery_dispatch_after_a_failed_push_run(self):
+        self.passes([FAILED, RECOVERY])
+
+    def test_recovery_dispatch_on_the_default_branch(self):
         self.passes([FAILED, run(event="workflow_dispatch")])
 
+    def test_other_refs_on_the_same_commit_do_not_count(self):
+        others = [
+            run(branch="feature"),
+            run(branch="v1.0.0"),
+            run(event="workflow_dispatch", branch="feature"),
+            run(branch=None),
+            run(event="workflow_dispatch", branch=None),
+        ]
+        for other in others:
+            with self.subTest(event=other["event"], branch=other["head_branch"]):
+                self.fails("never ran", [other])
+                self.fails("did not pass", [FAILED, other])
+                self.fails("did not pass", [RUNNING, other], [FAILED, other])
+
     def test_waits_for_a_recovery_dispatch(self):
-        self.passes([FAILED, RUNNING], [FAILED, run(event="workflow_dispatch")])
+        self.passes([FAILED, RECOVERING], [FAILED, RECOVERY])
 
     def test_failed_cancelled_and_skipped_runs(self):
         for conclusion in ("failure", "cancelled", "skipped", "timed_out", "neutral"):

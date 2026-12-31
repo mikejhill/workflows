@@ -115,7 +115,7 @@ The gate between a release tag and its build. Merging the release PR pushes the 
       actions: read
 ```
 
-Every job that builds or publishes needs `require-ci`, directly or through another job. A job with its own `if:` that uses `always()` or `!cancelled()` must also check `needs.require-ci.result == 'success'`.
+Every job that builds or publishes needs `require-ci`, directly or through another job. A job whose `if:` uses `always()` or `!cancelled()` must list `require-ci` in its own `needs` and check `needs.require-ci.result == 'success'`: the `needs` context holds only direct dependencies.
 
 | Input | Default | Meaning |
 | --- | --- | --- |
@@ -124,17 +124,17 @@ Every job that builds or publishes needs `require-ci`, directly or through anoth
 
 | CI on the tagged commit | Result |
 | --- | --- |
-| A push or `workflow_dispatch` run passed | Passes |
+| The default branch's push run passed, or a `workflow_dispatch` run on the tag or the default branch | Passes |
 | Still running | Waits |
 | Every run failed, was cancelled or was skipped | Fails |
 | No run within 5 minutes, or the run list cannot be read | Fails |
 
-Pull request runs never count: they test a merge commit, and they may skip jobs or pass only on a rerun.
+Runs from pull requests, other branches and tag pushes never count, even on the same commit: they may skip jobs.
 
 **Caller's CI workflow** must:
 
 - run on every default-branch push, with no `paths` filter that could leave out a release commit;
-- run every job on a push: a `changes` filter applies to pull requests only;
+- run every test job on a default-branch push and on `workflow_dispatch`, whatever the ref: a `changes` filter, or a job limited by event or branch, may leave out only pull request checks. The gate reads the run's conclusion, so it cannot see a skipped job;
 - never cancel or replace a default-branch run, so use `group: ci-${{ github.event.pull_request.number || github.run_id }}`;
 - accept `workflow_dispatch`, for recovery.
 
