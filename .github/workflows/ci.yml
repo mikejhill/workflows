@@ -35,6 +35,8 @@ jobs:
         run: zizmor --format github .
       - name: SHA pins
         run: python .github/ci/check_pins.py
+      - name: Tests of the require-ci gate
+        run: python .github/ci/test_require_ci.py
 
   # This repository runs its own security workflow, so a broken change fails here.
   security:

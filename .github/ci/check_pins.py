@@ -24,6 +24,10 @@ PLACEHOLDERS = {
         "mikejhill/workflows/.github/workflows/release-please.yml@<sha>",
     ),
     (
+        Path("examples/release.yml"),
+        "mikejhill/workflows/.github/workflows/require-ci.yml@<sha>",
+    ),
+    (
         Path("examples/security.yml"),
         "mikejhill/workflows/.github/workflows/security.yml@<sha>",
     ),

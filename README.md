@@ -5,6 +5,7 @@ Shared GitHub Actions reusable workflows for mikejhill repositories.
 | Workflow | Purpose |
 | --- | --- |
 | [`release-please.yml`](.github/workflows/release-please.yml) | Version and changelog: runs Release Please as the release identity, keeps the release PR current, optionally arms auto-merge |
+| [`require-ci.yml`](.github/workflows/require-ci.yml) | Release gate: a tag run continues only when CI has passed on exactly the tagged commit |
 | [`security.yml`](.github/workflows/security.yml) | Security checks on every pull request: dependency review and a workflow scan (zizmor), behind one required check |
 
 ## release-please.yml
@@ -102,6 +103,43 @@ Only the PR Release Please reports in this run is updated and armed: it is check
 - **Build, attest and publish** stay in each caller's tag run: they are per-ecosystem, and PyPI trusted publishing binds to the caller's own workflow file.
 - **Dependabot auto-merge** stays a per-repository workflow by design.
 
+## require-ci.yml
+
+The gate between a release tag and its build. Merging the release PR pushes the release commit to the default branch, which runs the whole CI there, and the tag names that same commit. So the tag run waits for that run instead of testing the commit a second time.
+
+```yaml
+  require-ci:
+    needs: release-ready
+    uses: mikejhill/workflows/.github/workflows/require-ci.yml@<sha> # vX.Y.Z
+    permissions:
+      actions: read
+```
+
+Every job that builds or publishes needs `require-ci`, directly or through another job. A job whose `if:` uses `always()` or `!cancelled()` must list `require-ci` in its own `needs` and check `needs.require-ci.result == 'success'`: the `needs` context holds only direct dependencies.
+
+| Input | Default | Meaning |
+| --- | --- | --- |
+| `workflow` | `ci.yml` | File name of the caller's CI workflow |
+| `timeout-minutes` | `60` | How long to wait for a run in progress, at most 170 |
+
+| CI on the tagged commit | Result |
+| --- | --- |
+| The default branch's push run passed, or a `workflow_dispatch` run on the tag or the default branch | Passes |
+| Still running | Waits |
+| Every run failed, was cancelled or was skipped | Fails |
+| No run within 5 minutes, or the run list cannot be read | Fails |
+
+Runs from pull requests, other branches and tag pushes never count, even on the same commit: they may skip jobs.
+
+**Caller's CI workflow** must:
+
+- run on every default-branch push, with no `paths` filter that could leave out a release commit;
+- run every test job on a default-branch push and on `workflow_dispatch`, whatever the ref: a `changes` filter, or a job limited by event or branch, may leave out only pull request checks. The gate reads the run's conclusion, so it cannot see a skipped job;
+- never cancel or replace a default-branch run, so use `group: ci-${{ github.event.pull_request.number || github.run_id }}`;
+- not run on tag pushes, and accept `workflow_dispatch` for recovery.
+
+**Recovery.** After a flaky failure, rerun the failed CI jobs, then the failed release job. When the commit has no run to rerun, start one on the tag with `gh workflow run ci.yml --ref vX.Y.Z`. A real defect needs a new patch release.
+
 ## security.yml
 
 Blocks a pull request that adds a dependency with a known vulnerability, and any pull request while the repository has unsafe workflow code. Dependency review looks only at what the PR changes, so existing Dependabot alerts never block it. zizmor scans every workflow file: fix or accept its findings before you require the check. A new advisory against an action in use can also turn it red. It takes no secret and only reads, so PRs from forks and from Dependabot run it in full.
@@ -131,7 +169,7 @@ Releases follow Conventional Commits through Release Please. Callers pin a relea
 
 ```sh
 pip install -r .github/ci/requirements.txt
-actionlint && actionlint examples/*.yml && zizmor . && python .github/ci/check_pins.py
+actionlint && actionlint examples/*.yml && zizmor . && python .github/ci/check_pins.py && python .github/ci/test_require_ci.py
 ```
 
 Every `uses:` is SHA-pinned with a version comment, because callers run these pins.

@@ -1,0 +1,80 @@
+name: Require passing CI
+
+# Reusable: passes only when the caller's CI workflow has passed on exactly this
+# run's commit. A release's tag run calls it instead of running CI again: the merge
+# of the release PR already started CI on the default branch, on the commit the tag
+# names. It waits for a run still in progress and fails closed on anything else:
+# no run, a failed or cancelled run, or a run list it cannot read.
+#
+# Read-only: it takes no secret, checks out nothing and runs no caller code.
+on:
+  workflow_call:
+    inputs:
+      workflow:
+        description: File name of the caller's CI workflow. It must run on every default-branch push.
+        type: string
+        default: ci.yml
+      timeout-minutes:
+        description: How long to wait for a run in progress. At most 170.
+        type: number
+        default: 60
+
+permissions: {}
+
+jobs:
+  require-ci:
+    name: CI passed on this commit
+    runs-on: ubuntu-latest
+    # A backstop: the step stops first, at its own deadline, and says what is missing.
+    timeout-minutes: 180
+    permissions:
+      actions: read
+    steps:
+      - name: Wait for CI on this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          WORKFLOW: ${{ inputs.workflow }}
+          WAIT_MINUTES: ${{ inputs.timeout-minutes }}
+          POLL_SECONDS: 15
+          # A push can take a while to show up as a run.
+          START_SECONDS: 300
+        run: |
+          retry="rerun its failed jobs, or run 'gh workflow run $WORKFLOW --ref $GITHUB_REF_NAME', then rerun this job"
+          deadline=$((SECONDS + WAIT_MINUTES * 60))
+          while :; do
+            # Only the default branch's own push run counts, or a recovery dispatch on it
+            # or on this run's ref. Another branch or a pull request can hold the same
+            # commit, but its run may skip jobs.
+            if runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$WORKFLOW/runs?head_sha=$GITHUB_SHA&per_page=100" \
+              --jq '[.workflow_runs[]
+                | select(.head_sha == env.GITHUB_SHA)
+                | select((.event == "push" and .head_branch == env.DEFAULT_BRANCH)
+                    or (.event == "workflow_dispatch" and (.head_branch == env.DEFAULT_BRANCH or .head_branch == env.GITHUB_REF_NAME)))
+                | {status, conclusion, html_url}]') \
+              && total=$(jq -e 'length' <<< "$runs"); then
+              passed=$(jq -r '[.[] | select(.status == "completed" and .conclusion == "success")][0].html_url // empty' <<< "$runs")
+              if [ -n "$passed" ]; then
+                echo "CI passed on $GITHUB_SHA: $passed" | tee -a "$GITHUB_STEP_SUMMARY"
+                exit 0
+              fi
+              running=$(jq '[.[] | select(.status != "completed")] | length' <<< "$runs")
+              if [ "$total" -gt 0 ] && [ "$running" -eq 0 ]; then
+                jq -r '.[] | "\(.conclusion): \(.html_url)"' <<< "$runs"
+                echo "::error::$WORKFLOW did not pass on $GITHUB_SHA; $retry"
+                exit 1
+              fi
+              if [ "$total" -eq 0 ] && [ "$SECONDS" -ge "$START_SECONDS" ]; then
+                echo "::error::$WORKFLOW never ran on $GITHUB_SHA; $retry"
+                exit 1
+              fi
+              echo "waiting: $running of $total runs in progress"
+            else
+              echo "could not read the runs of $WORKFLOW; trying again"
+            fi
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "::error::no passing $WORKFLOW run on $GITHUB_SHA after $WAIT_MINUTES minutes; $retry"
+              exit 1
+            fi
+            sleep "$POLL_SECONDS"
+          done
