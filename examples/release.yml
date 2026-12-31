@@ -72,8 +72,16 @@ jobs:
             [ "$(jq -r .draft <<< "$release")" = true ] || { echo "::error::Release $tag is already published"; exit 1; }
           fi
 
-  build:
+  # Nothing is built until CI has passed on exactly this commit. The release PR's
+  # merge already started that run on the default branch; this waits for it.
+  require-ci:
     needs: release-ready
+    uses: mikejhill/workflows/.github/workflows/require-ci.yml@<sha> # vX.Y.Z
+    permissions:
+      actions: read
+
+  build:
+    needs: [release-ready, require-ci]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
