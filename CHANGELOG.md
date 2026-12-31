@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.0](https://github.com/mikejhill/workflows/compare/v1.1.0...v1.2.0) (2026-12-31)
+
+
+### Features
+
+* add a gate that requires passing CI on the released commit ([#12](https://github.com/mikejhill/workflows/issues/12)) ([8416f22](https://github.com/mikejhill/workflows/commit/8416f220d07200789d1bc3af408e35a18f0f10d9))
+
 ## [1.1.0](https://github.com/mikejhill/workflows/compare/v1.0.0...v1.1.0) (2026-12-29)
 
 
