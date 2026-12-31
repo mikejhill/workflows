@@ -136,7 +136,7 @@ Runs from pull requests, other branches and tag pushes never count, even on the 
 - run on every default-branch push, with no `paths` filter that could leave out a release commit;
 - run every test job on a default-branch push and on `workflow_dispatch`, whatever the ref: a `changes` filter, or a job limited by event or branch, may leave out only pull request checks. The gate reads the run's conclusion, so it cannot see a skipped job;
 - never cancel or replace a default-branch run, so use `group: ci-${{ github.event.pull_request.number || github.run_id }}`;
-- accept `workflow_dispatch`, for recovery.
+- not run on tag pushes, and accept `workflow_dispatch` for recovery.
 
 **Recovery.** After a flaky failure, rerun the failed CI jobs, then the failed release job. When the commit has no run to rerun, start one on the tag with `gh workflow run ci.yml --ref vX.Y.Z`. A real defect needs a new patch release.
 
